@@ -119,7 +119,7 @@ def fake_omni(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeInteractio
     monkeypatch.delenv("GODSHOT_OFFLINE", raising=False)
     load_config.cache_clear()
     fake = FakeInteractions()
-    monkeypatch.setattr(reshoot, "get_client", lambda: SimpleNamespace(interactions=fake))
+    monkeypatch.setattr(reshoot, "get_reshoot_client", lambda: SimpleNamespace(interactions=fake))
     yield fake
     load_config.cache_clear()
 

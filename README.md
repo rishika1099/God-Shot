@@ -116,6 +116,21 @@ Important details:
 - **Audio** from the original clip is carried into the 3D guide video.
 - **Every generated video** receives a visible "AI-generated re-shoot" label.
 
+### Optional: Omni on Vertex AI
+
+Omni can also run on Vertex AI, billed to a Google Cloud project (for example one funded by course credits) instead of the Gemini API key. Sign in once, then set the project in `.env`:
+
+```bash
+gcloud auth application-default login
+```
+
+```
+GODSHOT_VERTEX_PROJECT=your-gcp-project-id
+GODSHOT_VERTEX_LOCATION=global
+```
+
+The project needs the Vertex AI API enabled. Only the Omni calls move to Vertex. Argon, Hydrogen, and the Decisions API verifier still use `GEMINI_API_KEY`, so scoring a take still needs that key.
+
 ### Optional backend: Wan VACE on fal.ai
 
 Omni is the default. Wan VACE 14B (`fal-ai/wan-vace-14b`) can generate the guided takes instead. It receives the same guide video with `task=depth`, so fal extracts depth from the guide and Wan paints the scene over that geometry, matching the guide's frame count and fps. Scoring, retries, and labels are unchanged.

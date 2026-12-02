@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from godshot import geometry
 from godshot.cache import cached
-from godshot.config import get_client, load_config
+from godshot.config import get_client, get_reshoot_client, load_config
 from godshot.schema import SceneV1, mmss
 from godshot.wan_vace import WanError
 
@@ -115,7 +115,7 @@ def _omni_call(
     task: str | None = None,
 ) -> bytes:
     cfg = load_config()
-    client = get_client()
+    client = get_reshoot_client()
     t0 = time.perf_counter()
     blocks: list[dict[str, Any]] = []
     if guide is not None:

@@ -51,7 +51,9 @@ def fake_omni(orig_clip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         return SimpleNamespace(id=id, status="completed", errors=None, steps=[step])
 
     monkeypatch.setattr(
-        reshoot, "get_client", lambda: SimpleNamespace(interactions=SimpleNamespace(create=create, get=get))
+        reshoot,
+        "get_reshoot_client",
+        lambda: SimpleNamespace(interactions=SimpleNamespace(create=create, get=get)),
     )
     yield seen
     load_config.cache_clear()
