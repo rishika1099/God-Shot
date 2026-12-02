@@ -197,6 +197,12 @@ def reshoot(
     w_preserve: float = typer.Option(0.4, "--w-preserve", help="S14: weight of the scene scores in ranking."),
     request: str = typer.Option("", "--request", help='S14: free-text change, e.g. "make him limp"'),
     critic: int = typer.Option(0, "--critic", help="S14: critic rounds (each may add one corrected take)."),
+    identity_ref: list[str] | None = typer.Option(  # noqa: B008 (typer list option)
+        None, "--identity-ref", help="Sharp still of a person (repeatable); sent first as a reference image."
+    ),
+    lock_appearance: bool = typer.Option(
+        False, "--lock-appearance", help="Describe each person's face and outfit in the prompt."
+    ),
 ) -> None:
     """Edited map → AI-generated re-shoot + conformance score (S12); --direct adds S14 agents."""
     from pathlib import Path
@@ -210,6 +216,7 @@ def reshoot(
         direct=direct, score_preservation=preserve, w_preserve=w_preserve,
         request=request, critic_rounds=critic,
         **({"backend": backend} if backend else {}),
+        identity_refs=[Path(p) for p in identity_ref or []], lock_appearance=lock_appearance,
     )  # fmt: skip
     typer.echo(f"{r['label']}: {r['video']}")
     score = f"{r['score']:.2f} ({r['hits']}/{r['usable']})"

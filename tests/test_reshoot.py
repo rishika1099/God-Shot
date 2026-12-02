@@ -592,3 +592,53 @@ def test_reshoot_wan_vace_backend_end_to_end(
     assert meta["backend"] == "wan_vace" and meta["model"] == "fal-ai/wan-vace-14b"
     with pytest.raises(ValueError):
         reshoot.reshoot(orig_clip, scene, scene, tmp_path / "x.mp4", backend="sora")
+
+
+def test_identity_refs_go_first_and_appearance_in_prompt(
+    orig_clip: Path, fake_omni: FakeInteractions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    still = tmp_path / "closeup.png"
+    Image.new("RGB", (800, 600), (200, 120, 90)).save(still)
+    seen: dict = {}
+
+    def fake_looks(clip_path, scene, identity_refs=(), model=None):
+        seen["refs"] = list(identity_refs)
+        return "APPEARANCE (keep EXACTLY):\n- the man: short grey hair. Outfit: red hoodie, hood down."
+
+    def fake_gen(ref_bytes, prompt, out, **kw):
+        seen["n_refs"] = len(ref_bytes)
+        Path(out).write_bytes(orig_clip.read_bytes())
+        return Path(out)
+
+    monkeypatch.setattr(reshoot, "appearance_notes", fake_looks)
+    monkeypatch.setattr(reshoot, "generate_video", fake_gen)
+    scene = SceneV1.load(MOCK)
+    out = reshoot.reshoot(
+        orig_clip, scene, scene, tmp_path / "r.mp4", duration="2s",
+        identity_refs=[still], lock_appearance=True,
+    )  # fmt: skip
+    meta = json.loads((reshoot.work_dir_for(out) / "reshoot.json").read_text())
+    assert Path(meta["refs"][0]).name == "identity_0.jpg"
+    assert Path(meta["refs"][0]).read_bytes()[:2] == b"\xff\xd8"  # converted to JPEG
+    assert len(meta["refs"]) <= reshoot.MAX_REFS
+    assert "hood down" in meta["prompt"] and "hood down" in meta["appearance"]
+    assert seen["refs"] == [still] and seen["n_refs"] == len(meta["refs"])
+
+
+def test_appearance_notes_failure_returns_empty(
+    orig_clip: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GODSHOT_CACHE_DIR", str(tmp_path / "cache"))
+    load_config.cache_clear()
+
+    def boom():
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    monkeypatch.setattr(reshoot, "get_model_client", boom)
+    from godshot import ingest
+
+    monkeypatch.setattr(ingest, "upload", lambda c: f"inline:{c}")
+    assert reshoot.appearance_notes(orig_clip, SceneV1.load(MOCK)) == ""
+    load_config.cache_clear()
