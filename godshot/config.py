@@ -30,7 +30,8 @@ _DEFAULTS: dict[str, str] = {
     "GODSHOT_RESHOOT_BACKEND": "omni",
     "GODSHOT_MODEL_WAN": "fal-ai/wan-vace-14b",
     "GODSHOT_WAN_TASK": "depth",
-    # Optional: run Omni on Vertex AI (Google Cloud billing, sign-in via gcloud ADC) instead of the API key.
+    # Optional: run model calls (Argon, Hydrogen, Omni) on Vertex AI, billed to this Google Cloud project
+    # (sign-in via gcloud ADC). The Decisions verifier still needs GEMINI_API_KEY.
     "GODSHOT_VERTEX_PROJECT": "",
     "GODSHOT_VERTEX_LOCATION": "global",
     "GODSHOT_FPS": "4",
@@ -127,12 +128,13 @@ def get_client() -> genai.Client:
 
 
 @lru_cache(maxsize=1)
-def get_reshoot_client() -> genai.Client:
-    """Client for Omni re-shoot calls.
+def get_model_client() -> genai.Client:
+    """Client for model calls (Argon, Hydrogen, Omni): `generate_content` and Omni interactions.
 
-    With GODSHOT_VERTEX_PROJECT set, Omni runs on Vertex AI in that Google Cloud project (billed to the
+    With GODSHOT_VERTEX_PROJECT set, these run on Vertex AI in that Google Cloud project (billed to the
     project's billing account; credentials from `gcloud auth application-default login`, no API key).
-    Otherwise it is the shared API-key client. Other models keep using `get_client()`.
+    Otherwise it is the shared API-key client. The Decisions API (verify.py) and the Files API (ingest)
+    always use `get_client()`: neither is on Vertex.
     """
     cfg = load_config()
     if not cfg.VERTEX_PROJECT:

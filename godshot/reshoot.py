@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from godshot import geometry
 from godshot.cache import cached
-from godshot.config import get_client, get_reshoot_client, load_config
+from godshot.config import get_model_client, load_config
 from godshot.schema import SceneV1, mmss
 from godshot.wan_vace import WanError
 
@@ -115,7 +115,7 @@ def _omni_call(
     task: str | None = None,
 ) -> bytes:
     cfg = load_config()
-    client = get_reshoot_client()
+    client = get_model_client()
     t0 = time.perf_counter()
     blocks: list[dict[str, Any]] = []
     if guide is not None:
@@ -919,7 +919,7 @@ def _polish(text: str) -> str:
     def call() -> str:
         from google.genai import types
 
-        resp = get_client().models.generate_content(
+        resp = get_model_client().models.generate_content(
             model=cfg.MODEL_CHEAP,
             contents=prompt,
             config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level="LOW")),
@@ -1070,15 +1070,9 @@ def performance_beats(
 
     def call() -> dict[str, Any]:
         uri = ingest.upload(clip)
-        resp = get_client().models.generate_content(
+        resp = get_model_client().models.generate_content(
             model=model,
-            contents=[
-                types.Part(
-                    file_data=types.FileData(file_uri=uri, mime_type="video/mp4"),
-                    video_metadata=types.VideoMetadata(fps=max(cfg.FPS, 4)),
-                ),
-                prompt,
-            ],
+            contents=[ingest.video_part(uri, max(cfg.FPS, 4)), prompt],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_json_schema=_Beats.model_json_schema(),
@@ -1877,7 +1871,7 @@ def compare_action_frames(
     prompt = ACTION_COMPARE_PROMPT.format(labels=", ".join(labels))
 
     def call() -> dict[str, Any]:
-        resp = get_client().models.generate_content(
+        resp = get_model_client().models.generate_content(
             model=model,
             contents=[
                 types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"),

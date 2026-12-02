@@ -14,8 +14,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from godshot import ingest
 from godshot.cache import cached
-from godshot.config import get_client, load_config
+from godshot.config import get_model_client, load_config
 from godshot.schema import (
     MAX_ACTORS,
     MAX_OBJECTS,
@@ -394,15 +395,10 @@ def correct(
     def _call() -> dict[str, Any]:
         from google.genai import types
 
-        client = get_client()
+        client = get_model_client()
         contents: list[Any] = []
         if video_uri:
-            contents.append(
-                types.Part(
-                    file_data=types.FileData(file_uri=video_uri, mime_type="video/mp4"),
-                    video_metadata=types.VideoMetadata(fps=use_fps),
-                )
-            )
+            contents.append(ingest.video_part(video_uri, use_fps))
         for label, blob in frame_blobs:
             contents.append(label)
             contents.append(types.Part.from_bytes(data=blob, mime_type="image/jpeg"))

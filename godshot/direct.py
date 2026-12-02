@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 
 from godshot import geometry
 from godshot.cache import cached
-from godshot.config import get_client, load_config
+from godshot.config import get_model_client, load_config
 from godshot.schema import Actor, NoulCriteria, Question, SceneV1
 
 log = logging.getLogger(__name__)
@@ -194,7 +194,7 @@ def _generate_json(
     def call() -> dict[str, Any]:
         from google.genai import types
 
-        client = get_client()  # shared client; keep the reference for the whole call
+        client = get_model_client()  # shared client; keep the reference for the whole call
         t0 = time.perf_counter()
         resp = client.models.generate_content(
             model=model,
@@ -217,14 +217,9 @@ def _generate_json(
 
 
 def _video_part(video: Path, fps: int) -> Any:
-    from google.genai import types
-
     from godshot import ingest
 
-    return types.Part(
-        file_data=types.FileData(file_uri=ingest.upload(video), mime_type="video/mp4"),
-        video_metadata=types.VideoMetadata(fps=fps),
-    )
+    return ingest.video_part(ingest.upload(video), fps)
 
 
 def _rules(name: str) -> str:

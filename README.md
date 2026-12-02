@@ -116,9 +116,9 @@ Important details:
 - **Audio** from the original clip is carried into the 3D guide video.
 - **Every generated video** receives a visible "AI-generated re-shoot" label.
 
-### Optional: Omni on Vertex AI
+### Optional: run the models on Vertex AI
 
-Omni can also run on Vertex AI, billed to a Google Cloud project (for example one funded by course credits) instead of the Gemini API key. Sign in once, then set the project in `.env`:
+Argon, Hydrogen, and Omni can run on Vertex AI, billed to a Google Cloud project (for example one funded by course credits) instead of the Gemini API key. Sign in once, then set the project in `.env`:
 
 ```bash
 gcloud auth application-default login
@@ -129,7 +129,9 @@ GODSHOT_VERTEX_PROJECT=your-gcp-project-id
 GODSHOT_VERTEX_LOCATION=global
 ```
 
-The project needs the Vertex AI API enabled. Only the Omni calls move to Vertex. Argon, Hydrogen, and the Decisions API verifier still use `GEMINI_API_KEY`, so scoring a take still needs that key.
+The project needs the Vertex AI API enabled. Extraction, correction, acting beats, text edits, and Omni then run on Vertex. Vertex has no Files API, so clips (up to 20 MB) are sent inline. The Decisions API verifier is not on Vertex and still needs `GEMINI_API_KEY`, so verification and scoring a take still need that key.
+
+Omni on Vertex refuses inputs it recognizes as showing prominent people (`prohibited_content`), which can include actors in open-licensed films.
 
 ### Optional backend: Wan VACE on fal.ai
 

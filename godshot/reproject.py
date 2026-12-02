@@ -35,7 +35,7 @@ from PIL import Image, ImageDraw
 
 from godshot import geometry
 from godshot.cache import cached
-from godshot.config import get_client, load_config
+from godshot.config import get_model_client, load_config
 from godshot.schema import Obj, SceneV1, mmss
 
 log = logging.getLogger(__name__)
@@ -1051,7 +1051,7 @@ def analyze_novel_view(
     prompt = NOVEL_VIEW_PROMPT.format(labels=", ".join(labels))
 
     def call() -> str:
-        resp = get_client().models.generate_content(
+        resp = get_model_client().models.generate_content(
             model=model,
             contents=[
                 types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"),

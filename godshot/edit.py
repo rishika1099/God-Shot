@@ -277,7 +277,7 @@ Instruction: {instruction}"""
 def plan_text_edit(scene: SceneV1, instruction: str, client: Any | None = None) -> _TextEditPlan:
     """Hydrogen → preset plan (cached by model + prompt). VERIFY: thinking_level name on MODEL_CHEAP."""
     from godshot.cache import cached
-    from godshot.config import get_client, load_config
+    from godshot.config import get_model_client, load_config
 
     cfg = load_config()
     prompt = TEXT_EDIT_PROMPT.format(brief=_scene_brief(scene), instruction=instruction.strip())
@@ -285,7 +285,7 @@ def plan_text_edit(scene: SceneV1, instruction: str, client: Any | None = None) 
     def call() -> dict[str, Any]:
         from google.genai import types
 
-        cl = client or get_client()
+        cl = client or get_model_client()
         resp = cl.models.generate_content(
             model=cfg.MODEL_CHEAP,
             contents=prompt,

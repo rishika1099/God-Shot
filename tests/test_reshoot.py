@@ -119,7 +119,7 @@ def fake_omni(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeInteractio
     monkeypatch.delenv("GODSHOT_OFFLINE", raising=False)
     load_config.cache_clear()
     fake = FakeInteractions()
-    monkeypatch.setattr(reshoot, "get_reshoot_client", lambda: SimpleNamespace(interactions=fake))
+    monkeypatch.setattr(reshoot, "get_model_client", lambda: SimpleNamespace(interactions=fake))
     yield fake
     load_config.cache_clear()
 
@@ -468,7 +468,7 @@ def test_performance_beats_parses_caches_and_clamps(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(
         reshoot,
-        "get_client",
+        "get_model_client",
         lambda: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)),
     )
     scene = SceneV1.load(MOCK)

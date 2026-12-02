@@ -52,7 +52,7 @@ def fake_omni(orig_clip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(
         reshoot,
-        "get_reshoot_client",
+        "get_model_client",
         lambda: SimpleNamespace(interactions=SimpleNamespace(create=create, get=get)),
     )
     yield seen

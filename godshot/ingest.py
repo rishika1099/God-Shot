@@ -224,13 +224,34 @@ def _wait_active(client: Any, file: Any, timeout_s: float, poll_s: float) -> Any
         file = client.files.get(name=file.name)
 
 
+INLINE_PREFIX = "inline:"
+INLINE_MAX_BYTES = 20 * 1024 * 1024  # inline request size limit; clips are short, so this is plenty
+
+
+def video_part(uri: str, fps: float) -> Any:
+    """Video part for generate_content from `upload()`'s result: Files API URI or inline bytes (Vertex)."""
+    from google.genai import types
+
+    meta = types.VideoMetadata(fps=fps)
+    if uri.startswith(INLINE_PREFIX):
+        data = Path(uri.removeprefix(INLINE_PREFIX)).read_bytes()
+        return types.Part(inline_data=types.Blob(data=data, mime_type="video/mp4"), video_metadata=meta)
+    return types.Part(file_data=types.FileData(file_uri=uri, mime_type="video/mp4"), video_metadata=meta)
+
+
 def upload(clip: Path, timeout_s: float = UPLOAD_TIMEOUT_S, poll_s: float = UPLOAD_POLL_S) -> str:
     """Upload once via the Files API and return the file URI. Cached by clip sha256 for < 40 h.
 
-    GODSHOT_OFFLINE=1: returns the cached URI even if stale (downstream calls are served from cache);
-    raises CacheMiss if the clip was never uploaded.
+    On Vertex (GODSHOT_VERTEX_PROJECT set) there is no Files API: returns `inline:<path>` and
+    `video_part` sends the clip bytes inline. GODSHOT_OFFLINE=1: returns the cached URI even if stale
+    (downstream calls are served from cache); raises CacheMiss if the clip was never uploaded.
     """
     clip = Path(clip)
+    if load_config().VERTEX_PROJECT:
+        size = clip.stat().st_size
+        if size > INLINE_MAX_BYTES:
+            raise IngestError(f"{clip.name} is {size // 2**20} MB; inline video on Vertex is capped at 20 MB")
+        return f"{INLINE_PREFIX}{clip.resolve()}"
     digest = sha256_file(clip)
     rec_path = _upload_record_path(digest)
     rec = _read_record(rec_path)
