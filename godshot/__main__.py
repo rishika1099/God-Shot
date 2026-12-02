@@ -203,6 +203,9 @@ def reshoot(
     lock_appearance: bool = typer.Option(
         False, "--lock-appearance", help="Describe each person's face and outfit in the prompt."
     ),
+    appearance: str = typer.Option(
+        "", "--appearance", help='Your own appearance text, e.g. "hood up, scarf over nose and mouth".'
+    ),
 ) -> None:
     """Edited map → AI-generated re-shoot + conformance score (S12); --direct adds S14 agents."""
     from pathlib import Path
@@ -217,6 +220,7 @@ def reshoot(
         request=request, critic_rounds=critic,
         **({"backend": backend} if backend else {}),
         identity_refs=[Path(p) for p in identity_ref or []], lock_appearance=lock_appearance,
+        appearance=appearance,
     )  # fmt: skip
     typer.echo(f"{r['label']}: {r['video']}")
     score = f"{r['score']:.2f} ({r['hits']}/{r['usable']})"

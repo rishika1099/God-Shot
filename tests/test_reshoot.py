@@ -642,3 +642,22 @@ def test_appearance_notes_failure_returns_empty(
     monkeypatch.setattr(ingest, "upload", lambda c: f"inline:{c}")
     assert reshoot.appearance_notes(orig_clip, SceneV1.load(MOCK)) == ""
     load_config.cache_clear()
+
+
+def test_manual_appearance_replaces_generated(
+    orig_clip: Path, fake_omni: FakeInteractions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_gen(ref_bytes, prompt, out, **kw):
+        Path(out).write_bytes(orig_clip.read_bytes())
+        return Path(out)
+
+    monkeypatch.setattr(reshoot, "appearance_notes", lambda *a, **k: pytest.fail("must not be called"))
+    monkeypatch.setattr(reshoot, "generate_video", fake_gen)
+    scene = SceneV1.load(MOCK)
+    out = reshoot.reshoot(
+        orig_clip, scene, scene, tmp_path / "m.mp4", duration="2s",
+        lock_appearance=True, appearance="the man: hood UP, scarf over nose and mouth",
+    )  # fmt: skip
+    meta = json.loads((reshoot.work_dir_for(out) / "reshoot.json").read_text())
+    assert "hood UP, scarf over nose and mouth" in meta["prompt"]
+    assert meta["appearance"].startswith("APPEARANCE")

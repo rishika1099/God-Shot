@@ -1349,6 +1349,7 @@ def reshoot(
     backend: str | None = None,
     identity_refs: Sequence[Path] = (),
     lock_appearance: bool = False,
+    appearance: str = "",
 ) -> Path:
     """Edited map → new AI-generated shot that follows it. Returns the LABELLED mp4 at `out`.
 
@@ -1363,6 +1364,8 @@ def reshoot(
     `identity_refs`: extra stills (e.g. sharp close-ups of the people from elsewhere in the film) sent FIRST
     as reference images, so faces and outfits survive a blurry or distant shot. `lock_appearance=True`
     adds an APPEARANCE section (`appearance_notes`) saying how each person looks and wears their outfit.
+    `appearance`: your own APPEARANCE text (e.g. "hood up, scarf over nose and mouth"); it replaces the
+    generated notes, so nothing that matters can be left out or guessed wrong.
     `direction` = (SceneBrief, Direction) from S14 `direct.prepare`: the geometric prompt is kept verbatim and
     the director's performance notes + must-keep list are appended (S14, Akash; opt-in).
     Artifacts go to `<out stem>_work/` (refs, blockout.mp4, raw.mp4 = unlabelled, reshoot.json).
@@ -1406,7 +1409,17 @@ def reshoot(
             ident.append(dst)
         refs = [*ident, *refs][:MAX_REFS]
     ref_bytes = [r.read_bytes() for r in refs]
-    looks = appearance_notes(Path(clip), scene_orig, identity_refs) if lock_appearance else ""
+    if appearance.strip():
+        face_note = "; the first reference images are close-ups for the FACE and HAIR only"
+        looks = (
+            "APPEARANCE (keep EXACTLY the same in every frame and from every angle"
+            + (face_note if identity_refs else "")
+            + f"):\n{appearance.strip()}"
+        )
+    elif lock_appearance:
+        looks = appearance_notes(Path(clip), scene_orig, identity_refs)
+    else:
+        looks = ""
     looks_line = f"\n{looks}" if looks else ""
     directed = direction is not None
     beats = [] if directed else performance_beats(Path(clip), scene_orig)  # S14 director covers it
