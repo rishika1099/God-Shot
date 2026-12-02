@@ -203,7 +203,7 @@ class FakeModels:
 def fake_gemini(monkeypatch, tmp_path):
     def install(reply: dict[str, Any]) -> FakeModels:
         models = FakeModels(reply)
-        monkeypatch.setattr(direct, "get_client", lambda: SimpleNamespace(models=models))
+        monkeypatch.setattr(direct, "get_model_client", lambda: SimpleNamespace(models=models))
         return models
 
     monkeypatch.setattr(cache, "_cache_dir", lambda: tmp_path / "cache")

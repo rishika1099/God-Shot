@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from godshot import geometry
 from godshot.cache import cached
-from godshot.config import get_client, load_config
+from godshot.config import get_model_client, load_config
 from godshot.schema import SceneV1, mmss
 from godshot.wan_vace import WanError
 
@@ -115,7 +115,7 @@ def _omni_call(
     task: str | None = None,
 ) -> bytes:
     cfg = load_config()
-    client = get_client()
+    client = get_model_client()
     t0 = time.perf_counter()
     blocks: list[dict[str, Any]] = []
     if guide is not None:
@@ -919,7 +919,7 @@ def _polish(text: str) -> str:
     def call() -> str:
         from google.genai import types
 
-        resp = get_client().models.generate_content(
+        resp = get_model_client().models.generate_content(
             model=cfg.MODEL_CHEAP,
             contents=prompt,
             config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level="LOW")),
@@ -1070,15 +1070,9 @@ def performance_beats(
 
     def call() -> dict[str, Any]:
         uri = ingest.upload(clip)
-        resp = get_client().models.generate_content(
+        resp = get_model_client().models.generate_content(
             model=model,
-            contents=[
-                types.Part(
-                    file_data=types.FileData(file_uri=uri, mime_type="video/mp4"),
-                    video_metadata=types.VideoMetadata(fps=max(cfg.FPS, 4)),
-                ),
-                prompt,
-            ],
+            contents=[ingest.video_part(uri, max(cfg.FPS, 4)), prompt],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_json_schema=_Beats.model_json_schema(),
@@ -1101,6 +1095,94 @@ def performance_beats(
                 {"t0": round(t0, 2), "t1": round(t1, 2), "who": b.who.strip(), "action": b.action.strip()}
             )
     return out
+
+
+# --------------------------------------------------------------------------- appearance lock
+
+
+class Look(BaseModel):
+    who: str
+    face_and_hair: str
+    outfit: str
+
+
+class _Looks(BaseModel):
+    people: list[Look] = Field(default_factory=list)
+
+
+APPEARANCE_PROMPT = """You are looking at one film shot and maybe extra close-up stills of the same people.
+Describe each person so a video generator keeps them IDENTICAL in a re-shoot from a new angle.
+
+Name people with these exact descriptions:
+{names}
+
+For each person give:
+- face_and_hair: face shape, eyes, skin tone, hair colour, length and style, any marks or accessories.
+- outfit: every garment AND exactly how it is worn (hood up or down, scarf over nose and mouth or around
+  the neck, sleeves, what each hand holds), with colours and materials.
+The close-up stills may show other scenes and clothes: use them for the face and hair only, and take the
+outfit from the shot itself. Only describe what is visible. Be concrete and short; no camera words.
+"""
+
+
+def _jpeg(path: Path, max_side: int = 1024) -> bytes:
+    """Any image → JPEG bytes (≤ max_side px), for reference images and model inputs."""
+    import io
+
+    from PIL import Image
+
+    im = Image.open(path).convert("RGB")
+    im.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+def appearance_notes(
+    clip: Path, scene_orig: SceneV1, identity_refs: Sequence[Path] = (), model: str | None = None
+) -> str:
+    """One cached model call: how each person looks and wears their outfit, from the clip plus optional
+    close-up stills. Returns prompt text ("" if it fails, with a warning; it never blocks a re-shoot)."""
+    from google.genai import types
+
+    from godshot import ingest
+
+    cfg = load_config()
+    model = model or cfg.MODEL_CHEAP
+    clip = Path(clip)
+    names = "\n".join(f"- {a.visual_description}" for a in scene_orig.actors) or "- (none)"
+    prompt = APPEARANCE_PROMPT.format(names=names)
+    stills = [_jpeg(Path(r)) for r in identity_refs]
+
+    def call() -> dict[str, Any]:
+        uri = ingest.upload(clip)
+        contents: list[Any] = [ingest.video_part(uri, max(cfg.FPS, 4))]
+        contents += [types.Part.from_bytes(data=s, mime_type="image/jpeg") for s in stills]
+        resp = get_model_client().models.generate_content(
+            model=model,
+            contents=[*contents, prompt],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_json_schema=_Looks.model_json_schema(),
+                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+            ),
+        )
+        return json.loads(resp.text or "{}")
+
+    try:
+        key = [ingest.sha256_file(clip), *stills, model, prompt, "looks.v2"]
+        people = _Looks.model_validate(cached(key, call, kind="appearance")).people
+    except Exception as e:
+        log.warning("appearance notes unavailable for %s (%s: %s)", clip.name, type(e).__name__, e)
+        return ""
+    lines = [f"- {p.who.strip()}: {p.face_and_hair.strip()} Outfit: {p.outfit.strip()}" for p in people]
+    if not lines:
+        return ""
+    return (
+        "APPEARANCE (keep EXACTLY the same in every frame and from every angle; the first reference "
+        "images are close-ups for the FACE and HAIR only, the clothes come from the shot):\n"
+        + "\n".join(lines)
+    )
 
 
 # --------------------------------------------------------------------------- reference images + label
@@ -1265,6 +1347,9 @@ def reshoot(
     novel_view_brief: str = "",
     minimal_refs: bool = False,
     backend: str | None = None,
+    identity_refs: Sequence[Path] = (),
+    lock_appearance: bool = False,
+    appearance: str = "",
 ) -> Path:
     """Edited map → new AI-generated shot that follows it. Returns the LABELLED mp4 at `out`.
 
@@ -1276,6 +1361,11 @@ def reshoot(
     mode="reproject": hybrid 3D RGB-D point-cloud + real 3D MediaPipe pose guide + novel-view analysis.
     mode="text": refs + the geometry-derived description → Omni image/reference→video (fallback).
     `take` > 0 asks for a different sample of the same request (used by `reshoot_best`).
+    `identity_refs`: extra stills (e.g. sharp close-ups of the people from elsewhere in the film) sent FIRST
+    as reference images, so faces and outfits survive a blurry or distant shot. `lock_appearance=True`
+    adds an APPEARANCE section (`appearance_notes`) saying how each person looks and wears their outfit.
+    `appearance`: your own APPEARANCE text (e.g. "hood up, scarf over nose and mouth"); it replaces the
+    generated notes, so nothing that matters can be left out or guessed wrong.
     `direction` = (SceneBrief, Direction) from S14 `direct.prepare`: the geometric prompt is kept verbatim and
     the director's performance notes + must-keep list are appended (S14, Akash; opt-in).
     Artifacts go to `<out stem>_work/` (refs, blockout.mp4, raw.mp4 = unlabelled, reshoot.json).
@@ -1309,11 +1399,33 @@ def reshoot(
         scene_edited=scene_edited,
         include_crops=not minimal_refs,
     )
+    if identity_refs:
+        ident_dir = work / "refs" / "identity"
+        ident_dir.mkdir(parents=True, exist_ok=True)
+        ident = []
+        for i, r in enumerate(list(identity_refs)[:MAX_REFS - 1]):  # keep ≥ 1 frame of the shot itself
+            dst = ident_dir / f"identity_{i}.jpg"
+            dst.write_bytes(_jpeg(Path(r)))
+            ident.append(dst)
+        refs = [*ident, *refs][:MAX_REFS]
     ref_bytes = [r.read_bytes() for r in refs]
+    if appearance.strip():
+        face_note = "; the first reference images are close-ups for the FACE and HAIR only"
+        looks = (
+            "APPEARANCE (keep EXACTLY the same in every frame and from every angle"
+            + (face_note if identity_refs else "")
+            + f"):\n{appearance.strip()}"
+        )
+    elif lock_appearance:
+        looks = appearance_notes(Path(clip), scene_orig, identity_refs)
+    else:
+        looks = ""
+    looks_line = f"\n{looks}" if looks else ""
     directed = direction is not None
     beats = [] if directed else performance_beats(Path(clip), scene_orig)  # S14 director covers it
     orig_hfov = scene_orig.camera.hfov_deg
     fix_line = f"\nCRITICAL FRAME-BY-FRAME ACTION FIX: {action_fix.strip()}" if action_fix.strip() else ""
+    fix_line = looks_line + fix_line
     suffix = f"\n(Alternative take {take + 1}.)" if take else ""
     raw = work / "raw.mp4"
     effective_mode = mode
@@ -1388,6 +1500,8 @@ def reshoot(
         "time_scale": round(time_scale, 4),
         "resolution": resolution,
         "beats": beats,
+        "appearance": looks,
+        "identity_refs": [str(r) for r in identity_refs],
         "prompt": prompt,
         "refs": [str(r) for r in refs],
         "raw": str(raw),
@@ -1877,7 +1991,7 @@ def compare_action_frames(
     prompt = ACTION_COMPARE_PROMPT.format(labels=", ".join(labels))
 
     def call() -> dict[str, Any]:
-        resp = get_client().models.generate_content(
+        resp = get_model_client().models.generate_content(
             model=model,
             contents=[
                 types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"),

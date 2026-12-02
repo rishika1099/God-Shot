@@ -113,11 +113,11 @@ def _usage(resp: Any) -> dict[str, int]:
 def _generate(model: str, contents: list[Any]) -> dict[str, Any]:
     from google.genai import types
 
-    from godshot.config import get_client
+    from godshot.config import get_model_client
 
     # Keep a reference: a temporary Client is garbage-collected mid-call and closes its httpx client
     # ("Cannot send a request, as the client has been closed").
-    client = get_client()
+    client = get_model_client()
     t0 = time.perf_counter()
     resp = client.models.generate_content(
         model=model,
@@ -149,14 +149,8 @@ def _call_extract(clip: Path, model: str, prompt: str, fps: int, stats: CallStat
                         sort_keys=True)
 
     def call() -> dict[str, Any]:
-        from google.genai import types
-
         uri = _upload(clip)  # inside the cache miss path: a cache hit makes zero network calls
-        video = types.Part(
-            file_data=types.FileData(file_uri=uri, mime_type="video/mp4"),
-            video_metadata=types.VideoMetadata(fps=fps),
-        )
-        return _generate(model, [video, prompt])
+        return _generate(model, [ingest.video_part(uri, fps), prompt])
 
     payload = _cached_call([clip.read_bytes(), model, prompt, params], call, "extract", stats)
     return payload["text"]
