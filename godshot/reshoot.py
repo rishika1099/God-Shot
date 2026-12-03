@@ -1517,6 +1517,7 @@ def reshoot(
         "continuity": sheet.model_dump() if sheet is not None else None,
         "look_match": look_stats,
         "guide": str(guide) if guide is not None else None,
+        "guide_real_footage": _guide_real(guide),
         "novel_view_brief": nv_brief,
         "prompt": prompt,
         "refs": [str(r) for r in refs],
@@ -1767,6 +1768,7 @@ def reshoot_best(
         "takes": [{k: v for k, v in r.items() if k not in hidden} for r in takes],
         "checks": best["conformance"]["checks"],
     }
+    summary["guide_real_footage"], summary["warning"] = _take_warning(best["video"])
     if "action_score" in best:
         summary |= {
             "action_score": best["action_score"],
@@ -1853,8 +1855,42 @@ def reshoot_checked(
         "continuity": str(out_dir / "continuity.json") if sheet is not None else None,
         "takes": takes,
     }
+    summary["guide_real_footage"], summary["warning"] = _take_warning(best["video"])
+    if summary["warning"]:
+        log.warning(summary["warning"])
     (out_dir / "reshoot_checked.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
+
+
+INVENTED_BELOW = 0.25
+
+
+def _guide_real(guide: Path | None) -> float | None:
+    if guide is None:
+        return None
+    from godshot import reproject as rp  # optional 3D module; its stats reader needs no heavy deps
+
+    return rp.guide_real_footage(guide)
+
+
+def invented_warning(real_footage: float | None) -> str:
+    """Plain warning when little of the guide is the original's footage, else ""."""
+    if real_footage is None or real_footage >= INVENTED_BELOW:
+        return ""
+    return (
+        f"Most of this shot is invented: only {round(real_footage * 100)}% of the guide comes from the "
+        "original footage, because the new angle sees what the original camera never did. Expect faces, "
+        "clothes and the set to drift from the film; a smaller camera move keeps more of it."
+    )
+
+
+def _take_warning(video: str | Path) -> tuple[float | None, str]:
+    try:
+        meta = json.loads((work_dir_for(Path(video)) / "reshoot.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, ""
+    real = meta.get("guide_real_footage")
+    return real, invented_warning(real)
 
 
 def _fix_from_items(items: Sequence[dict[str, Any]]) -> str:

@@ -365,6 +365,7 @@ def reshoot_route(clip_id: str, body: EditBody) -> dict[str, Any]:
                 "combined": summary.get("combined"),
                 "kind": "conformance",
             }
+        score["warning"] = summary.get("warning", "")
         out = d / "reshoot.mp4"
         shutil.copyfile(summary["video"], out)
         job["conformance"] = score

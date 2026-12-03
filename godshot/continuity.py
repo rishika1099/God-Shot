@@ -40,6 +40,7 @@ class WardrobeItem(BaseModel):
 
 class PersonLook(BaseModel):
     who: str
+    design: str = ""
     face_and_hair: str = ""
     wardrobe: list[WardrobeItem] = Field(default_factory=list)
     holds: str = ""
@@ -85,6 +86,7 @@ class _WardrobeReply(BaseModel):
 
 class _PersonReply(BaseModel):
     who: str = _short(160)
+    design: str = _short(240)
     face_and_hair: str = _short(300)
     wardrobe: list[_WardrobeReply] = Field(max_length=8)
     holds: str = _short(120)
@@ -129,7 +131,10 @@ Name people with these exact descriptions:
 {names}
 
 Fill in:
-- people: for each person, face_and_hair (face, eyes, skin, hair colour, length, style, how the wind moves
+- people: for each person, design: what makes THIS character recognisable and different from a generic
+  person of the same kind, as an artist would brief a lookalike: head and face shape, nose, jaw, eyes,
+  proportions and build, age, posture, how stylised or caricatured they are, how clean or worn they look;
+  face_and_hair (face, eyes, skin, hair colour, length, style, how the wind moves
   it); wardrobe: every garment and exactly how it is worn (hood up or down, collar up over the mouth or
   open, scarf, gloves, buttons) and whether that changes during the shot; holds: what each hand holds.
   Close-up stills may show other scenes and clothes: use them for the face and hair only.
@@ -187,7 +192,7 @@ def extract_sheet(
         return data
 
     try:
-        key = [ingest.sha256_file(clip), *stills, model, prompt, SHEET_VERSION, "reply.v2"]
+        key = [ingest.sha256_file(clip), *stills, model, prompt, SHEET_VERSION, "reply.v3"]
         sheet = ContinuitySheet.model_validate(cached(key, call, kind="continuity"))
     except Exception as e:
         log.warning("continuity sheet unavailable for %s (%s: %s)", clip.name, type(e).__name__, e)
@@ -209,6 +214,7 @@ def _person_lines(sheet: ContinuitySheet) -> list[str]:
     for p in sheet.people:
         wear = "; ".join(f"{w.item} ({w.how_worn})" if w.how_worn else w.item for w in p.wardrobe)
         parts = [
+            f"Character design: {p.design.strip()}." if p.design.strip() else "",
             p.face_and_hair.strip(),
             f"Outfit: {wear}." if wear else "",
             f"Holds: {p.holds}." if p.holds else "",
@@ -268,6 +274,11 @@ CHECK_PROMPT = """The first {n_orig} images are frames of an ORIGINAL film shot.
 frames of a NEW take that re-shoots the same moment from another camera angle (a different angle and framing
 are expected and fine; ignore any "AI-generated" badge).
 
+Be strict about people: a person is only kept if they are the SAME character as in the original frames,
+with the same face shape, nose, eyes, proportions, age and how worn or clean they look. A lookalike in
+similar clothes is NOT kept. Also judge the image style (softness, glow, grain, how stylised) against the
+original frames.
+
 For each statement below, say whether it is true in the NEW take across its frames (kept), and in a few
 words what you see instead if not (seen):
 {items}
@@ -276,6 +287,19 @@ Then write `fix`: one short paragraph of direct instructions for the video gener
 failed statement true in the next take (e.g. "Keep the air filled with thick blowing snow from the first
 frame to the last; she starts as a faint shape in the fog"). Leave it empty if everything is kept.
 """
+
+
+def identity_items(sheet: ContinuitySheet) -> list[str]:
+    """Yes/no statements that fail a redesigned character or a changed image style, so a take with the right
+    clothes on the wrong face (or crisp modern CG in place of a soft, glowing film) does not pass."""
+    out = [
+        f"Same character as the original, not a lookalike: {p.who.strip()} ({p.design.strip().rstrip('.')})."
+        for p in sheet.people
+        if p.who.strip() and p.design.strip()
+    ]
+    if sheet.texture.strip():
+        out.append(f"The image style matches the original: {sheet.texture.strip().rstrip('.')}.")
+    return out
 
 
 def _view_of(cam: tuple[float, float, float], ax: float, ay: float, facing: float) -> tuple[str, str]:
@@ -355,7 +379,7 @@ def check_take(
     from godshot import ingest, llm
     from godshot.reshoot import _jpeg
 
-    statements = [*sheet.must_keep, *[s for s in extra_items if s.strip()]]
+    statements = [*sheet.must_keep, *identity_items(sheet), *[s for s in extra_items if s.strip()]]
     if not statements:
         return None
     model = model or load_config().MODEL_CHEAP

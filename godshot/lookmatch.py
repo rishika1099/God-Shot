@@ -11,7 +11,12 @@ clip and moves the take toward them, frame by frame, with no per-clip settings:
    used for the amount: bright snow and sand read as haze in it.)
 2. Grade: one Lab mean and spread transfer (Reinhard et al. 2001) for the whole take, so the colour drifts
    toward the original without flicker.
-3. Grain: noise level (Immerkaer 1996) of both; if the original is grainier, matching grain is added.
+3. Softness: edge energy (mean |Laplacian| over contrast, so haze does not count as softness). If the take
+   is crisper than the original, a Gaussian blur brings it down to the original's level.
+   Never sharpens.
+4. Bloom: how much light spills from highlights into the dark pixels around them. If the original glows
+   more, highlights are blurred and screen-blended back in until the take glows as much. Never removes glow.
+5. Grain: noise level (Immerkaer 1996) of both; if the original is grainier, matching grain is added.
 
 Black letterbox bars in the original are found and left out of every measurement.
 """
@@ -36,6 +41,9 @@ MIN_KEEP = 0.15  # never fade the take below 15 % of its own image
 NEAR_HAZE = 0.55  # share of the haze the nearest pixels still get when depth is used
 SMOOTH = 9  # frames, for haze curves
 GRADE_STRENGTH = 0.75
+SOFT_SIGMAS = (0.0, 0.4, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0, 4.0)  # px at ANALYSIS_W
+BLOOM_STEPS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)  # capped so glow never washes out the image
+BLOOM_RADIUS = 1 / 50  # glow blur sigma as a share of frame width
 
 DepthFn = Callable[[Sequence[np.ndarray]], list[np.ndarray]]
 
@@ -195,6 +203,82 @@ def noise_sigma(img: np.ndarray) -> float:
     return float(np.sqrt(np.pi / 2) * conv.sum() / (6 * (w - 2) * (h - 2)))
 
 
+def sharpness(img: np.ndarray) -> float:
+    """Edge energy per unit contrast: mean |Laplacian| of luminance over its spread. Hazy-but-sharp and
+    clear-but-soft images are told apart because haze lowers both terms."""
+    g = cv2.GaussianBlur(img.mean(axis=2).astype(np.float32), (0, 0), sigmaX=0.8)  # grain is not detail
+    return float(np.abs(cv2.Laplacian(g, cv2.CV_32F)).mean() / (g.std() + 1e-3))
+
+
+def soften(img: np.ndarray, sigma: float) -> np.ndarray:
+    if sigma <= 0.05:
+        return img
+    return cv2.GaussianBlur(img, (0, 0), sigmaX=float(sigma))
+
+
+def _glow_sigma(img: np.ndarray) -> float:
+    return max(1.0, img.shape[1] * BLOOM_RADIUS)
+
+
+def glow(img: np.ndarray) -> float:
+    """Light spill: how much brighter the darkest pixels just around the highlights are than the darkest
+    pixels far from them, per unit of highlight brightness. A glowing, diffused image spills light; a crisp
+    one does not."""
+    g = img.mean(axis=2).astype(np.float32)
+    hi = g >= max(float(np.quantile(g, 0.95)), 0.35)
+    if not hi.any():
+        return 0.0
+    r = max(1, round(_glow_sigma(img) * 2))
+    hi8 = hi.astype(np.uint8)
+    near_zone = cv2.dilate(hi8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
+    far_zone = cv2.dilate(hi8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (6 * r + 1, 6 * r + 1)))
+    near, far = (near_zone > 0) & ~hi, far_zone == 0
+    if near.sum() < 20 or far.sum() < 20:
+        return 0.0
+    # Glow lifts the floor: compare the darkest quarter of pixels near the lights with those far away.
+    lift = float(np.quantile(g[near], 0.25) - np.quantile(g[far], 0.25))
+    return max(lift, 0.0) / (float(g[hi].mean()) + 1e-3)
+
+
+def add_bloom(img: np.ndarray, strength: float) -> np.ndarray:
+    """Screen-blend a blurred copy of the highlights back in."""
+    if strength <= 0:
+        return img
+    g = img.mean(axis=2)
+    thr = float(np.quantile(g, 0.8))
+    hl = img * np.clip((g - thr) / max(1.0 - thr, 1e-3), 0, 1)[..., None]
+    halo = cv2.GaussianBlur(hl.astype(np.float32), (0, 0), sigmaX=_glow_sigma(img))
+    return np.clip(1.0 - (1.0 - img) * (1.0 - strength * halo), 0.0, 1.0).astype(np.float32)
+
+
+def pick_softness(orig: Sequence[np.ndarray], take: Sequence[np.ndarray]) -> tuple[float, float, float]:
+    """(blur sigma at ANALYSIS_W, original sharpness, take sharpness); sigma 0 if the take is not crisper."""
+    so = float(np.median([sharpness(f) for f in orig]))
+    st = float(np.median([sharpness(f) for f in take]))
+    if st <= so * 1.08:
+        return 0.0, so, st
+    best = 0.0
+    for sg in SOFT_SIGMAS:
+        best = sg
+        if float(np.median([sharpness(soften(f, sg)) for f in take])) <= so:
+            break
+    return best, so, st
+
+
+def pick_bloom(orig: Sequence[np.ndarray], take: Sequence[np.ndarray]) -> tuple[float, float, float]:
+    """(bloom strength, original glow, take glow). 0 when the take already glows as much."""
+    go = float(np.median([glow(f) for f in orig]))
+    gt = float(np.median([glow(f) for f in take]))
+    if gt >= go * 0.92:
+        return 0.0, go, gt
+    best = 0.0
+    for s in BLOOM_STEPS:
+        best = s
+        if float(np.median([glow(add_bloom(f, s)) for f in take])) >= go:
+            break
+    return best, go, gt
+
+
 # --------------------------------------------------------------------------- the pass
 
 
@@ -242,9 +326,12 @@ def match_look(
     haze: bool = True,
     color: bool = True,
     grain: bool = True,
+    soft: bool = True,
+    bloom: bool = True,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Write `out` = `take` with the original's haze, grade and grain. Returns what was measured and done."""
+    """Write `out` = `take` with the original's haze, softness, bloom, grade and grain. Returns what was
+    measured and done."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     orig_small, _ = read_frames(Path(orig_clip), ANALYSIS_W)
@@ -254,7 +341,15 @@ def match_look(
     t_small = [_small(f.astype(np.float32) / 255.0) for f in frames]
     n = len(frames)
     us = np.linspace(0.0, 1.0, n)
-    stats: dict[str, Any] = {"frames": n, "letterbox": list(box), "haze": None, "grade": None, "grain": None}
+    stats: dict[str, Any] = {
+        "frames": n,
+        "letterbox": list(box),
+        "haze": None,
+        "grade": None,
+        "grain": None,
+        "soft": None,
+        "bloom": None,
+    }
 
     work = [f.astype(np.float32) / 255.0 for f in frames]
     if haze:
@@ -281,6 +376,18 @@ def match_look(
             "added": bool(ks.min() < 0.999),
             "depth": depths is not None,
         }
+    scale = work[0].shape[1] / ANALYSIS_W if work else 1.0
+    if soft and work:
+        sg, so, st = pick_softness(o[::4], [_small(w) for w in work[::4]])
+        if sg > 0:
+            work = [soften(w, sg * scale) for w in work]
+        stats["soft"] = {"orig_sharpness": round(so, 4), "take_sharpness": round(st, 4),
+                         "blur_sigma": round(sg * scale, 3)}  # fmt: skip
+    if bloom and work:
+        bs, go, gt = pick_bloom(o[::4], [_small(w) for w in work[::4]])
+        if bs > 0:
+            work = [add_bloom(w, bs) for w in work]
+        stats["bloom"] = {"orig_glow": round(go, 4), "take_glow": round(gt, 4), "strength": bs}
     if color:
         sample = [_small(w) for w in work[::4]]
         src, dst = lab_stats(sample), lab_stats(o[::4])

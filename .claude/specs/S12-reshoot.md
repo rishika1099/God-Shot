@@ -92,3 +92,4 @@ From an EDITED map, generate a new shot with Omni, then verify whether the gener
 - Gap: no camera height or tilt in the editor map.
 - The check also tests the camera angle (`continuity.camera_items`): a BBB Side Profile take scored 7/7 on look while the rabbit stayed frontal; with the camera item it fails and retries.
 - Side Profile on one person now measures 90 degrees from their mean facing, not from the original camera line (the old placement gave a three-quarter view when the person turned).
+- Elephants Dream reverse scored 1.0 but redesigned both characters and lost the soft, glowing look. Fixes: `design` per person in the sheet and identity items in the check (lookalikes and style changes fail); softness and bloom matching in look transfer; `guide_real_footage` with a warning under 25%.

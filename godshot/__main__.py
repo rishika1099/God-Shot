@@ -237,6 +237,8 @@ def reshoot(
             sc = "not checked" if c is None else f"{c['score']:.2f} ({c['kept']}/{c['n']})"
             typer.echo(f"take {t['take']}: continuity {sc}")
         typer.echo(f"best take {r['best_take']}; sheet: {r['continuity']}")
+        if r.get("warning"):
+            typer.echo(f"warning: {r['warning']}")
         return
     r = reshoot_best(
         Path(clip), SceneV1.load(orig), SceneV1.load(edited), Path(o), n=n,

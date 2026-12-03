@@ -1843,7 +1843,8 @@ function watchJob(id) {
           const c = j.conformance || {};
           const what = c.kind === "continuity" ? "Continuity" : "Conformance";
           const pct = c.score != null ? `${Math.round(c.score * 100)}% (${c.hits}/${c.usable})` : "n/a";
-          setVideo(j.reshoot_url); msg(`Re-shoot ready. ${what}: ${pct} (AI-generated)`);
+          setVideo(j.reshoot_url);
+          msg(`Re-shoot ready. ${what}: ${pct} (AI-generated)${c.warning ? ". " + c.warning : ""}`, !!c.warning);
         }
         else { msg(`Run finished in ${j.elapsed_s}s.`); await loadRuns(j.clip_id); }
       }

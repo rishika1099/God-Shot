@@ -23,6 +23,7 @@ SHEET = {
     "people": [
         {
             "who": "the man in the red hoodie",
+            "design": "long hooked nose, narrow skull, gaunt and stooped",
             "face_and_hair": "short grey hair",
             "wardrobe": [{"item": "red hoodie", "how_worn": "hood up"}],
             "holds": "a mug",
@@ -234,7 +235,18 @@ def test_check_take_adds_extra_items(
     monkeypatch.setattr(cont, "get_model_client", lambda: _client(gen))
     sheet = cont.ContinuitySheet.model_validate(SHEET)
     res = cont.check_take(clip, clip, sheet, tmp_path / "chk", k=2, extra_items=["Camera angle: X"])
-    assert "- Camera angle: X" in seen["prompt"] and res["n"] == len(sheet.must_keep) + 1
+    assert "- Camera angle: X" in seen["prompt"] and "not a lookalike" in seen["prompt"]
+    assert res["n"] == len(sheet.must_keep) + len(cont.identity_items(sheet)) + 1
+
+
+def test_identity_items_and_design_in_prompt() -> None:
+    sheet = cont.ContinuitySheet.model_validate(SHEET)
+    items = cont.identity_items(sheet)
+    assert items[0].startswith("Same character as the original, not a lookalike: the man in the red hoodie")
+    assert "long hooked nose" in items[0] and "light film grain" in items[1]
+    assert "Character design: long hooked nose" in cont.sheet_prompt(sheet)
+    old = cont.ContinuitySheet.model_validate({**SHEET, "people": [{"who": "x"}], "texture": ""})
+    assert cont.identity_items(old) == []  # sheets written before `design` still load and check
 
 
 def _solo(cam: tuple[float, float, float], facing: float) -> SceneV1:
@@ -428,3 +440,38 @@ def test_reshoot_look_match_failure_keeps_raw(
     out = reshoot.reshoot(clip, scene, scene, tmp_path / "r.mp4", duration="2s", look_match=True)
     assert out.exists()
     assert json.loads((reshoot.work_dir_for(out) / "reshoot.json").read_text())["look_match"] is None
+
+
+def _textured(sigma: float, glow: float = 0.0, w: int = 320, h: int = 180) -> np.ndarray:
+    rng = np.random.default_rng(1)
+    img = np.full((h, w, 3), 0.2, np.float32)
+    img[40:140, 60:260] = rng.uniform(0.1, 0.5, (100, 200, 1))  # detail
+    img[70:110, 140:180] = 1.0  # a light
+    img = lookmatch.soften(img, sigma)
+    return lookmatch.add_bloom(img, glow)
+
+
+def test_softness_blurs_a_crisper_take_only() -> None:
+    orig, take = [_textured(2.0)], [_textured(0.0)]
+    sg, so, st = lookmatch.pick_softness(orig, take)
+    assert st > so and sg > 0
+    assert lookmatch.sharpness(lookmatch.soften(take[0], sg)) <= so * 1.1
+    assert lookmatch.pick_softness(take, orig)[0] == 0.0  # never sharpens
+
+
+def test_bloom_adds_glow_only_when_original_glows_more() -> None:
+    orig, take = [_textured(0.0, glow=0.5)], [_textured(0.0)]
+    bs, go, gt = lookmatch.pick_bloom(orig, take)
+    assert go > gt and bs > 0
+    assert lookmatch.pick_bloom(take, orig)[0] == 0.0
+
+
+def test_guide_real_footage_and_warning(tmp_path: Path) -> None:
+    from godshot import reproject
+
+    g = tmp_path / "reprojected.mp4"
+    assert reproject.guide_real_footage(g) is None  # no stats: unknown, no warning
+    g.with_suffix(".stats.json").write_text(json.dumps({"real_footage": 0.04, "frames": 10}))
+    assert reproject.guide_real_footage(g) == 0.04
+    assert "only 4% of the guide" in reshoot.invented_warning(0.04)
+    assert reshoot.invented_warning(0.6) == "" and reshoot.invented_warning(None) == ""
