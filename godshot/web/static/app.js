@@ -849,6 +849,30 @@ function applyPovPreset(pov) {
 
   const steps = Math.max(6, Math.ceil(dur / 1.0));
   const track = [];
+  // Reverse: a straight 180 can leave the camera pinned against a wall too close to frame everyone. Cheat
+  // the angle like a crew would: the smallest turn off the straight reverse that fits everyone on <= 75 deg.
+  let revDev = 0;
+  if (pov === "reverse") {
+    const rot = (v, d) => { const r = (d * Math.PI) / 180; return [v[0] * Math.cos(r) - v[1] * Math.sin(r), v[0] * Math.sin(r) + v[1] * Math.cos(r)]; };
+    const fitFov = (dev) => {
+      let need = 0;
+      for (let i = 0; i <= 6; i++) {
+        const t = (dur * i) / 6, oc = camAt(S.orig, t), ps = S.scene.actors.map((a) => actorAt(a, t));
+        const m = ps.length ? { x: ps.reduce((u, p) => u + p.x, 0) / ps.length, y: ps.reduce((u, p) => u + p.y, 0) / ps.length } : mid0;
+        const fo = rot(fwdVec(oc.yaw), dev), d = Math.max(1.5, Math.hypot(oc.x - m.x, oc.y - m.y));
+        const c = clampBeforeWalls(S.scene, m, { x: m.x + fo[0] * d, y: m.y + fo[1] * d }), yaw = yawTowards(c.x, c.y, m.x, m.y);
+        for (const p of ps) need = Math.max(need, Math.abs(wrap180(yawTowards(c.x, c.y, p.x, p.y) - yaw)));
+      }
+      return 2 * need + 16;
+    };
+    let best = [fitFov(0), 0];
+    for (const dev of [10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60, -60]) {
+      if (best[0] <= 75) break;
+      const f = fitFov(dev);
+      if (f < best[0]) best = [f, dev];
+    }
+    revDev = best[1];
+  }
   let newFov = S.orig.camera.hfov_deg;
   let bannerText = "";
 
@@ -875,14 +899,17 @@ function applyPovPreset(pov) {
     } else if (pov === "reverse") {
       // Across the action from the original camera, looking back at the people. Mirroring the camera
       // through the people fails when it stands beside them, so go along the original view direction.
-      const fo = fwdVec(oc.yaw);
+      const f0 = fwdVec(oc.yaw), rr = (revDev * Math.PI) / 180;
+      const fo = [f0[0] * Math.cos(rr) - f0[1] * Math.sin(rr), f0[0] * Math.sin(rr) + f0[1] * Math.cos(rr)];
       const d = Math.max(1.5, Math.hypot(oc.x - mid.x, oc.y - mid.y));
       const p = clampBeforeWalls(S.scene, mid, { x: mid.x + fo[0] * d, y: mid.y + fo[1] * d });
       x = p.x;
       y = p.y;
       yaw = yawTowards(x, y, mid.x, mid.y);
       newFov = Math.min(72, Math.max(48, S.orig.camera.hfov_deg));
-      bannerText = `Reverse 180° Angle · opposite side of set (${Math.round(newFov)}° FOV)`;
+      bannerText = revDev
+        ? `Reverse Angle · cheated ${Math.abs(revDev)}° off a straight 180 so everyone fits (${Math.round(newFov)}° FOV)`
+        : `Reverse 180° Angle · opposite side of set (${Math.round(newFov)}° FOV)`;
     } else if (pov === "profile") {
       const off = solo ? 0 : 0.35;
       const p = clampBeforeWalls(S.scene, mid, {
@@ -912,6 +939,23 @@ function applyPovPreset(pov) {
     track.push({ t, mmss: mmss(t), x: roundN(x, 4), y: roundN(y, 4), yaw_deg: roundN(yaw, 3) });
   }
 
+  if (pov === "reverse" || pov === "profile") {
+    // Walls can stop the camera close to the people; widen the lens until everyone stays in frame.
+    let need = 0;
+    for (const k of track) {
+      for (const a of S.scene.actors) {
+        const p = actorAt(a, k.t);
+        need = Math.max(need, Math.abs(wrap180(yawTowards(k.x, k.y, p.x, p.y) - k.yaw_deg)));
+      }
+    }
+    const fit = Math.min(110, Math.ceil(2 * need + 16));
+    if (fit > newFov) {
+      const small = fit - newFov < 6;
+      newFov = fit;
+      bannerText = bannerText.replace(/\(\d+° FOV\)/, `(${fit}° FOV)`);
+      if (!small) bannerText += " · lens widened to keep everyone in frame";
+    }
+  }
   S.scene.camera.hfov_deg = newFov;
   S.scene.camera.track = track;
   S.scene.camera.motion_segments = [{ t0: 0, t1: roundN(dur, 3), translation: "static", rotation: "none" }];

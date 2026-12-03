@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -341,13 +342,47 @@ def camera_items(scene_orig: SceneV1, scene_edited: SceneV1, max_items: int = 2)
         old = _view_of(geometry.interp_camera(scene_orig, t), ox, oy, of)
         if new[0] == old[0]:
             continue
-        who = (a.visual_description or a.id).strip().rstrip(".")
-        who = who if len(who) <= 60 else who[:57].rsplit(" ", 1)[0]
+        who = _short_name(a.visual_description or a.id)
         side = f" from their {new[1]} side" if new[1] else ""
         what = {"front": "from the front, facing the camera", "back": "from behind, back to the camera"}.get(
             new[0], f"in {new[0]}{side}"
         )
         out.append(f"Camera angle: the {who} is seen {what} (the original showed them {old[0]}).")
+        if len(out) >= max_items:
+            break
+    return out + _out_of_frame_items(scene_orig, scene_edited, t)
+
+
+def _short_name(text: str) -> str:
+    text = re.sub(r"^(the|a|an) ", "", text.strip().rstrip("."), flags=re.IGNORECASE)
+    if len(text) <= 60:
+        return text
+    words = text[:57].rsplit(" ", 1)[0].rstrip(",;").split()
+    while words and words[-1].lower() in {"and", "with", "of", "in", "a", "an", "the", "holding"}:
+        words.pop()
+    return " ".join(words).rstrip(",;")
+
+
+def _out_of_frame_items(
+    scene_orig: SceneV1, scene_edited: SceneV1, t: float, max_items: int = 3
+) -> list[str]:
+    """People and things the original camera saw that the new one cannot (behind or beside it), e.g. the
+    door a reverse angle turns its back on. Without these the generator drifts back to the original view."""
+    from godshot import geometry
+
+    cam_o, cam_e = geometry.interp_camera(scene_orig, t), geometry.interp_camera(scene_edited, t)
+    hfov_o, hfov_e = scene_orig.camera.hfov_deg, scene_edited.camera.hfov_deg
+    things: list[tuple[str, tuple[float, float]]] = []
+    for a in scene_edited.actors:
+        ax, ay, _, vis = geometry.interp_actor(a, t)
+        if vis:
+            things.append((a.visual_description or a.id, (ax, ay)))
+    things += [(o.visual_description or o.type, (o.center[0], o.center[1])) for o in scene_edited.objects]
+    out = []
+    for name, p in things:
+        if geometry.in_view(cam_o, p, hfov_o) and not geometry.in_view(cam_e, p, hfov_e):
+            where = "it is behind or beside the new camera"
+            out.append(f"Camera angle: the {_short_name(name)} is NOT in the shot ({where}).")
         if len(out) >= max_items:
             break
     return out

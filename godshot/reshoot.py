@@ -1433,6 +1433,13 @@ def reshoot(
         looks = cont.sheet_prompt(
             sheet, time_scale=time_scale, people_text=appearance, identity_refs=bool(identity_refs)
         )
+        angle = [c.removeprefix("Camera angle: ") for c in cont.camera_items(scene_orig, scene_edited)]
+        if angle:
+            looks += (
+                "\nTHE NEW CAMERA ANGLE (this overrides anything above about what is behind or around the "
+                "people; the setting notes describe the ORIGINAL view):\n"
+                + "\n".join(f"- {c}" for c in angle)
+            )
     elif appearance.strip():
         face_note = "; the first reference images are close-ups for the FACE and HAIR only"
         looks = (

@@ -262,12 +262,14 @@ def test_camera_items_name_the_new_side() -> None:
     orig = _solo((0.0, 0.0, 0.0), 180.0)  # facing the camera
     assert cont.camera_items(orig, orig) == []  # same view: nothing to check
     left = _solo((-2.0, 3.0, -90.0), 180.0)  # camera at x=-2 looking +x: their right when they face -y
-    items = cont.camera_items(orig, left)
+    items = [i for i in cont.camera_items(orig, left) if "NOT in the shot" not in i]
     assert len(items) == 1 and "profile from their right side" in items[0] and "showed them front" in items[0]
+    assert "the the" not in " ".join(cont.camera_items(orig, left))
     back = _solo((0.0, 6.0, 180.0), 180.0)
     assert "from behind" in cont.camera_items(orig, back)[0]
-    away = _solo((0.0, 0.0, 180.0), 180.0)  # camera turned away: person out of frame
-    assert cont.camera_items(orig, away) == []
+    away = _solo((0.0, 0.0, 180.0), 180.0)  # camera turned away: no view line, but the person is named
+    assert all("NOT in the shot" in i for i in cont.camera_items(orig, away))
+    assert any("red hoodie is NOT in the shot" in i for i in cont.camera_items(orig, away))
 
 
 # --------------------------------------------------------------------------- re-shoot wiring
@@ -499,3 +501,18 @@ def test_omni_waits_and_retries_when_rate_limited(
     monkeypatch.setattr(reshoot, "_omni_call", other)
     with pytest.raises(reshoot.OmniError, match="prohibited"):
         reshoot.generate_video([b"y"], "p2", tmp_path / "w.mp4")
+
+
+def test_camera_items_name_what_a_reverse_leaves_out() -> None:
+    orig = _solo((0.0, 0.0, 0.0), 180.0)
+    obj = orig.objects[0].model_copy(update={"center": (0.0, 5.0), "visual_description": "The service door"})
+    orig.objects = [obj]
+    rev = _solo((0.0, 4.5, 180.0), 180.0)  # between the person and the door, looking back
+    rev.objects = [obj]
+    items = cont.camera_items(orig, rev)
+    assert "Camera angle: the service door is NOT in the shot (it is behind or beside the new camera)." in (
+        items
+    )
+    assert not any("person" in i and "NOT in the shot" in i for i in items)  # the person is still in view
+    name = cont._short_name("The slender young man with short dark hair and light beige long-sleeved shirt")
+    assert not name.lower().startswith("the ") and not name.endswith(" and") and len(name) <= 60
