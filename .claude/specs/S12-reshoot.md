@@ -90,3 +90,5 @@ From an EDITED map, generate a new shot with Omni, then verify whether the gener
 - Multi-clip test (Elephants Dream, Big Buck Bunny, Sintel): every model call now falls back on 429; the web route uses reshoot_checked with continuity and look transfer when there is no Gemini key.
 - Editor fixes: drawn paths aim at the Look-At target, else the actors' centre, and are labelled arc, dolly or truck by their sweep; Reverse goes 180 degrees across the line and stops before walls; Push In keeps a 0.7 m standoff and becomes a lens push when the camera is already close; Over-Shoulder needs two actors; Side Profile works on one actor.
 - Gap: no camera height or tilt in the editor map.
+- The check also tests the camera angle (`continuity.camera_items`): a BBB Side Profile take scored 7/7 on look while the rabbit stayed frontal; with the camera item it fails and retries.
+- Side Profile on one person now measures 90 degrees from their mean facing, not from the original camera line (the old placement gave a three-quarter view when the person turned).

@@ -1796,7 +1796,8 @@ def reshoot_checked(
     threshold: float = 1.0,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Re-shoot, check the take against the continuity sheet's must-keep list, and retry with fix lines while
+    """Re-shoot, check the take against the continuity sheet's must-keep list (plus the new camera angle,
+    from `continuity.camera_items`), and retry with fix lines while
     it scores under `threshold` (default: any failed item; at most `retries` extra takes). Keeps the best.
     The fix lines are the checker's own, or, if it gave none, the failed items restated as instructions.
 
@@ -1812,6 +1813,7 @@ def reshoot_checked(
     if sheet is not None:
         sheet.save(out_dir / "continuity.json")
     kwargs.pop("action_fix", None)
+    cam_items = cont.camera_items(scene_orig, scene_edited)
     takes: list[dict[str, Any]] = []
     fix = ""
     for k in range(max(0, retries) + 1):
@@ -1826,7 +1828,11 @@ def reshoot_checked(
             kwargs["guide_override"] = Path(meta["guide"])  # the 3D guide is the slow part: render it once
             kwargs.setdefault("novel_view_brief", meta.get("novel_view_brief", ""))
         unlabelled = work / "look_matched.mp4" if meta.get("look_match") else work / "raw.mp4"
-        chk = cont.check_take(Path(clip), unlabelled, sheet, work / "continuity") if sheet else None
+        chk = (
+            cont.check_take(Path(clip), unlabelled, sheet, work / "continuity", extra_items=cam_items)
+            if sheet
+            else None
+        )
         takes.append({"take": k + 1, "video": str(path), "fix_used": fix,
                       "score": chk["score"] if chk else None, "check": chk})  # fmt: skip
         if chk is None or chk["score"] >= threshold:

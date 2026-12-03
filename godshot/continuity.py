@@ -278,6 +278,57 @@ frame to the last; she starts as a faint shape in the fog"). Leave it empty if e
 """
 
 
+def _view_of(cam: tuple[float, float, float], ax: float, ay: float, facing: float) -> tuple[str, str]:
+    """Which way a camera sees a person: ("front"|"three-quarter front"|"profile"|"three-quarter back"|
+    "back", "left"|"right"|""), from the angle between their facing and the direction to the camera."""
+    import math
+
+    from godshot import geometry
+
+    to_cam = math.degrees(math.atan2(-(cam[0] - ax), cam[1] - ay))  # same convention as yaw/facing
+    off = geometry.wrap180(to_cam - facing)  # 0 = camera at their nose, +90 = at their left
+    a = abs(off)
+    view = (
+        "front" if a < 35 else "three-quarter front" if a < 65 else "profile" if a < 115
+        else "three-quarter back" if a < 145 else "back"
+    )  # fmt: skip
+    side = "" if view in ("front", "back") else ("left" if off > 0 else "right")
+    return view, side
+
+
+def camera_items(scene_orig: SceneV1, scene_edited: SceneV1, max_items: int = 2) -> list[str]:
+    """Yes/no statements about the NEW camera angle, worked out from the edited map: for each person
+    the new camera sees from a different side than the original did, say from which side (e.g. "seen in
+    profile from their left side"). Lets `check_take` fail a take that kept the look but ignored the move."""
+    from godshot import geometry
+
+    out: list[str] = []
+    t = min(scene_orig.clip.duration_s, scene_edited.clip.duration_s) / 2
+    for a in scene_edited.actors:
+        orig = next((o for o in scene_orig.actors if o.id == a.id), None)
+        if orig is None:
+            continue
+        ax, ay, f, vis = geometry.interp_actor(a, t)
+        ox, oy, of, _ = geometry.interp_actor(orig, t)
+        cam_e = geometry.interp_camera(scene_edited, t)
+        if not vis or not geometry.in_view(cam_e, (ax, ay), scene_edited.camera.hfov_deg):
+            continue
+        new = _view_of(cam_e, ax, ay, f)
+        old = _view_of(geometry.interp_camera(scene_orig, t), ox, oy, of)
+        if new[0] == old[0]:
+            continue
+        who = (a.visual_description or a.id).strip().rstrip(".")
+        who = who if len(who) <= 60 else who[:57].rsplit(" ", 1)[0]
+        side = f" from their {new[1]} side" if new[1] else ""
+        what = {"front": "from the front, facing the camera", "back": "from behind, back to the camera"}.get(
+            new[0], f"in {new[0]}{side}"
+        )
+        out.append(f"Camera angle: the {who} is seen {what} (the original showed them {old[0]}).")
+        if len(out) >= max_items:
+            break
+    return out
+
+
 def _frames(video: Path, k: int, out_dir: Path) -> list[Path]:
     from godshot import ingest
 
@@ -293,8 +344,10 @@ def check_take(
     work_dir: Path,
     k: int = 6,
     model: str | None = None,
+    extra_items: Sequence[str] = (),
 ) -> dict[str, Any] | None:
-    """Score a take (use the UNLABELLED raw video) against `sheet.must_keep`. Returns
+    """Score a take (use the UNLABELLED raw video) against `sheet.must_keep` plus `extra_items` (e.g.
+    `camera_items`, so a take that ignores the requested angle fails). Returns
     {"score", "kept", "n", "items", "fix", "model"}, or None when there is nothing to check or the call
     fails."""
     from google.genai import types
@@ -302,14 +355,15 @@ def check_take(
     from godshot import ingest, llm
     from godshot.reshoot import _jpeg
 
-    if not sheet.must_keep:
+    statements = [*sheet.must_keep, *[s for s in extra_items if s.strip()]]
+    if not statements:
         return None
     model = model or load_config().MODEL_CHEAP
     work_dir = Path(work_dir)
     orig = [_jpeg(p, 768) for p in _frames(Path(orig_clip), 3, work_dir / "orig_frames")]
     new = [_jpeg(p, 768) for p in _frames(Path(take), k, work_dir / "take_frames")]
     prompt = CHECK_PROMPT.format(
-        n_orig=len(orig), n_take=len(new), items="\n".join(f"- {m}" for m in sheet.must_keep)
+        n_orig=len(orig), n_take=len(new), items="\n".join(f"- {m}" for m in statements)
     )
     used: dict[str, str] = {}
 
@@ -327,7 +381,7 @@ def check_take(
     except Exception as e:
         log.warning("continuity check failed for %s (%s: %s)", Path(take).name, type(e).__name__, e)
         return None
-    n = len(res.items) or len(sheet.must_keep)
+    n = len(res.items) or len(statements)
     kept = sum(i.kept for i in res.items)
     out = {
         "score": round(kept / max(n, 1), 3),

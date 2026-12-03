@@ -222,6 +222,42 @@ def test_check_take_scores_items(
     assert cont.check_take(clip, clip, cont.ContinuitySheet(), tmp_path / "c2") is None  # nothing to check
 
 
+def test_check_take_adds_extra_items(
+    clip: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = {}
+
+    def gen(model, contents, config):
+        seen["prompt"] = next(c for c in contents if isinstance(c, str))
+        return SimpleNamespace(text=json.dumps({"items": [], "fix": ""}))
+
+    monkeypatch.setattr(cont, "get_model_client", lambda: _client(gen))
+    sheet = cont.ContinuitySheet.model_validate(SHEET)
+    res = cont.check_take(clip, clip, sheet, tmp_path / "chk", k=2, extra_items=["Camera angle: X"])
+    assert "- Camera angle: X" in seen["prompt"] and res["n"] == len(sheet.must_keep) + 1
+
+
+def _solo(cam: tuple[float, float, float], facing: float) -> SceneV1:
+    d = json.loads(Path(MOCK).read_text())
+    a = d["actors"][0]
+    a["track"] = [{"t": 0.0, "mmss": "00:00.000", "x": 0.0, "y": 3.0, "facing_deg": facing, "visible": True}]
+    d["actors"] = [a]
+    d["camera"]["track"] = [{"t": 0.0, "mmss": "00:00.000", "x": cam[0], "y": cam[1], "yaw_deg": cam[2]}]
+    return SceneV1.model_validate(d)
+
+
+def test_camera_items_name_the_new_side() -> None:
+    orig = _solo((0.0, 0.0, 0.0), 180.0)  # facing the camera
+    assert cont.camera_items(orig, orig) == []  # same view: nothing to check
+    left = _solo((-2.0, 3.0, -90.0), 180.0)  # camera at x=-2 looking +x: their right when they face -y
+    items = cont.camera_items(orig, left)
+    assert len(items) == 1 and "profile from their right side" in items[0] and "showed them front" in items[0]
+    back = _solo((0.0, 6.0, 180.0), 180.0)
+    assert "from behind" in cont.camera_items(orig, back)[0]
+    away = _solo((0.0, 0.0, 180.0), 180.0)  # camera turned away: person out of frame
+    assert cont.camera_items(orig, away) == []
+
+
 # --------------------------------------------------------------------------- re-shoot wiring
 
 

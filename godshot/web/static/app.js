@@ -828,7 +828,22 @@ function applyPovPreset(pov) {
   const mid0 = { x: (L0.x + R0.x) / 2, y: (L0.y + R0.y) / 2 };
 
   const dx = R0.x - L0.x, dy = R0.y - L0.y, gap = Math.hypot(dx, dy), sep = Math.max(0.4, gap);
-  const ux = gap > 1e-6 ? dx / gap : fwd0[1], uy = gap > 1e-6 ? dy / gap : -fwd0[0];
+  let ux = gap > 1e-6 ? dx / gap : fwd0[1], uy = gap > 1e-6 ? dy / gap : -fwd0[0];
+  if (solo && actorsByX[0]) {
+    // A profile is 90 degrees off the person's nose, so use their mean facing over the clip, not the
+    // original camera line (people often turn toward one side, which would give a three-quarter view).
+    let sx = 0, sy = 0;
+    for (let i = 0; i <= 8; i++) {
+      const fv = fwdVec(actorAt(actorsByX[0], (S.orig.clip.duration_s * i) / 8).facing);
+      sx += fv[0]; sy += fv[1];
+    }
+    const n = Math.hypot(sx, sy);
+    if (n > 1e-6) {
+      ux = -sy / n; uy = sx / n;
+      // Of the two sides, stay on the one nearer the original camera so less background is invented.
+      if ((origCam0.x - L0.x) * ux + (origCam0.y - L0.y) * uy < 0) { ux = -ux; uy = -uy; }
+    }
+  }
   let nx = -uy, ny = ux;
   if ((origCam0.x - mid0.x) * nx + (origCam0.y - mid0.y) * ny < 0) { nx = -nx; ny = -ny; }
 
@@ -869,8 +884,13 @@ function applyPovPreset(pov) {
       newFov = Math.min(72, Math.max(48, S.orig.camera.hfov_deg));
       bannerText = `Reverse 180° Angle · opposite side of set (${Math.round(newFov)}° FOV)`;
     } else if (pov === "profile") {
-      x = mid.x + (sep * 0.5 + 1.65) * ux + 0.35 * nx;
-      y = mid.y + (sep * 0.5 + 1.65) * uy + 0.35 * ny;
+      const off = solo ? 0 : 0.35;
+      const p = clampBeforeWalls(S.scene, mid, {
+        x: mid.x + (sep * 0.5 + 1.65) * ux + off * nx,
+        y: mid.y + (sep * 0.5 + 1.65) * uy + off * ny,
+      });
+      x = p.x;
+      y = p.y;
       yaw = yawTowards(x, y, mid.x, mid.y);
       newFov = 54;
       bannerText = `Side Profile POV · ${solo ? "subject in profile" : "lateral two-shot"} (54° FOV)`;
