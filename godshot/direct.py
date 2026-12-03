@@ -194,16 +194,18 @@ def _generate_json(
     def call() -> dict[str, Any]:
         from google.genai import types
 
+        from godshot import llm
+
         client = get_model_client()  # shared client; keep the reference for the whole call
         t0 = time.perf_counter()
-        resp = client.models.generate_content(
-            model=model,
-            contents=contents(),
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=schema.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level=THINKING_LEVEL),
-            ),
+        parts = contents()
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_json_schema=schema.model_json_schema(),
+            thinking_config=types.ThinkingConfig(thinking_level=THINKING_LEVEL),
+        )
+        resp, _ = llm.with_fallback(
+            model, lambda m: client.models.generate_content(model=m, contents=parts, config=config)
         )
         um = getattr(resp, "usage_metadata", None)
         usage = {k: v for k in ("prompt_token_count", "candidates_token_count", "thoughts_token_count")

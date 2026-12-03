@@ -51,6 +51,32 @@ function actorAt(actor, t) {
   return { x: lerp(a.x, b.x, f), y: lerp(a.y, b.y, f), facing: lerpAngle(a.facing_deg, b.facing_deg, f),
            visible: f <= 0.5 ? a.visible : b.visible };
 }
+// Middle of all people at time t (the shot's subject), or null when the scene has no actors.
+function subjectAt(scene, t) {
+  const ps = (scene?.actors || []).map((a) => actorAt(a, t));
+  if (!ps.length) return null;
+  return { x: ps.reduce((s, p) => s + p.x, 0) / ps.length, y: ps.reduce((s, p) => s + p.y, 0) / ps.length };
+}
+
+// Name a drawn path the way a camera operator would: an orbit when it sweeps round the subject, else a
+// push in / pull back when the distance to the subject changes most, else a sideways truck.
+function pathMove(pts, subj, startYaw) {
+  const a = pts[0], b = pts[pts.length - 1];
+  if (subj) {
+    let sweep = 0;
+    for (let i = 1; i < pts.length; i++) {
+      sweep += wrap180(deg(Math.atan2(pts[i][1] - subj.y, pts[i][0] - subj.x)
+        - Math.atan2(pts[i - 1][1] - subj.y, pts[i - 1][0] - subj.x)));
+    }
+    if (Math.abs(sweep) > 35) return sweep > 0 ? "arc_right" : "arc_left";
+  }
+  const f = fwdVec(startYaw), r = [f[1], -f[0]];
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const along = dx * f[0] + dy * f[1], side = dx * r[0] + dy * r[1];
+  if (Math.abs(along) >= Math.abs(side)) return along > 0 ? "dolly_in" : "dolly_out";
+  return side > 0 ? "truck_right" : "truck_left";
+}
+
 function entityPosAt(scene, id, t) {
   if (!scene || !id) return null;
   const a = scene.actors.find((x) => x.id === id);
@@ -763,31 +789,97 @@ function setActivePov(pov) {
   document.querySelectorAll(".pov-btn[data-pov]").forEach((b) => b.classList.toggle("active", b.dataset.pov === pov));
 }
 
+// Stop a camera placed at `to` (seen from `from`) short of any room wall it would pass through.
+const WALL_MARGIN = 0.25;
+function clampBeforeWalls(scene, from, to) {
+  const pts = scene?.room?.outline || [];
+  const segs = [];
+  for (let i = 0; i + 1 < pts.length; i++) segs.push([pts[i], pts[i + 1]]);
+  if (pts.length >= 3) segs.push([pts[pts.length - 1], pts[0]]);
+  const dx = to.x - from.x, dy = to.y - from.y, len = Math.hypot(dx, dy);
+  if (len < 1e-6) return to;
+  let best = 1;
+  for (const [a, b] of segs) {
+    const ex = b[0] - a[0], ey = b[1] - a[1], den = dx * ey - dy * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const s = ((a[0] - from.x) * ey - (a[1] - from.y) * ex) / den;
+    const u = ((a[0] - from.x) * dy - (a[1] - from.y) * dx) / den;
+    if (s > 0 && s <= 1 && u >= 0 && u <= 1) best = Math.min(best, Math.max(0, s - WALL_MARGIN / len));
+  }
+  return { x: from.x + dx * best, y: from.y + dy * best };
+}
+
 function applyPovPreset(pov) {
   if (!S.scene || !S.orig || !pov) return;
+  const actorsByX = [...S.scene.actors].sort((a, b) => actorAt(a, 0).x - actorAt(b, 0).x);
+  if ((pov === "ots_lr" || pov === "ots_rl") && actorsByX.length < 2) {
+    msg("Over-the-shoulder needs two people in the shot. Try Side Profile, Reverse 180° or Close-Up.", true);
+    return;
+  }
   pushUndo();
   setActivePov(pov);
   const dur = S.orig.clip.duration_s;
   const origCam0 = camAt(S.orig, 0);
-  const actorsByX = [...S.scene.actors].sort((a, b) => actorAt(a, 0).x - actorAt(b, 0).x);
-  const L0 = actorsByX[0] ? actorAt(actorsByX[0], 0) : { x: -0.8, y: 2.5 };
-  const R0 = actorsByX[1] ? actorAt(actorsByX[1], 0) : { x: 0.8, y: 2.5 };
+  // One person: both ends of the "pair" are that person, and the side axis is the original camera's right.
+  const solo = actorsByX.length === 1;
+  const fwd0 = fwdVec(origCam0.yaw);
+  const L0 = actorsByX[0] ? actorAt(actorsByX[0], 0) : { x: origCam0.x + fwd0[0] * 2.5, y: origCam0.y + fwd0[1] * 2.5 };
+  const R0 = actorsByX[1] ? actorAt(actorsByX[1], 0) : L0;
   const mid0 = { x: (L0.x + R0.x) / 2, y: (L0.y + R0.y) / 2 };
 
-  const dx = R0.x - L0.x, dy = R0.y - L0.y, sep = Math.max(0.4, Math.hypot(dx, dy));
-  const ux = dx / sep, uy = dy / sep;
+  const dx = R0.x - L0.x, dy = R0.y - L0.y, gap = Math.hypot(dx, dy), sep = Math.max(0.4, gap);
+  let ux = gap > 1e-6 ? dx / gap : fwd0[1], uy = gap > 1e-6 ? dy / gap : -fwd0[0];
+  if (solo && actorsByX[0]) {
+    // A profile is 90 degrees off the person's nose, so use their mean facing over the clip, not the
+    // original camera line (people often turn toward one side, which would give a three-quarter view).
+    let sx = 0, sy = 0;
+    for (let i = 0; i <= 8; i++) {
+      const fv = fwdVec(actorAt(actorsByX[0], (S.orig.clip.duration_s * i) / 8).facing);
+      sx += fv[0]; sy += fv[1];
+    }
+    const n = Math.hypot(sx, sy);
+    if (n > 1e-6) {
+      ux = -sy / n; uy = sx / n;
+      // Of the two sides, stay on the one nearer the original camera so less background is invented.
+      if ((origCam0.x - L0.x) * ux + (origCam0.y - L0.y) * uy < 0) { ux = -ux; uy = -uy; }
+    }
+  }
   let nx = -uy, ny = ux;
   if ((origCam0.x - mid0.x) * nx + (origCam0.y - mid0.y) * ny < 0) { nx = -nx; ny = -ny; }
 
   const steps = Math.max(6, Math.ceil(dur / 1.0));
   const track = [];
+  // Reverse: a straight 180 can leave the camera pinned against a wall too close to frame everyone. Cheat
+  // the angle like a crew would: the smallest turn off the straight reverse that fits everyone on <= 75 deg.
+  let revDev = 0;
+  if (pov === "reverse") {
+    const rot = (v, d) => { const r = (d * Math.PI) / 180; return [v[0] * Math.cos(r) - v[1] * Math.sin(r), v[0] * Math.sin(r) + v[1] * Math.cos(r)]; };
+    const fitFov = (dev) => {
+      let need = 0;
+      for (let i = 0; i <= 6; i++) {
+        const t = (dur * i) / 6, oc = camAt(S.orig, t), ps = S.scene.actors.map((a) => actorAt(a, t));
+        const m = ps.length ? { x: ps.reduce((u, p) => u + p.x, 0) / ps.length, y: ps.reduce((u, p) => u + p.y, 0) / ps.length } : mid0;
+        const fo = rot(fwdVec(oc.yaw), dev), d = Math.max(1.5, Math.hypot(oc.x - m.x, oc.y - m.y));
+        const c = clampBeforeWalls(S.scene, m, { x: m.x + fo[0] * d, y: m.y + fo[1] * d }), yaw = yawTowards(c.x, c.y, m.x, m.y);
+        for (const p of ps) need = Math.max(need, Math.abs(wrap180(yawTowards(c.x, c.y, p.x, p.y) - yaw)));
+      }
+      return 2 * need + 16;
+    };
+    let best = [fitFov(0), 0];
+    for (const dev of [10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60, -60]) {
+      if (best[0] <= 75) break;
+      const f = fitFov(dev);
+      if (f < best[0]) best = [f, dev];
+    }
+    revDev = best[1];
+  }
   let newFov = S.orig.camera.hfov_deg;
   let bannerText = "";
 
   for (let i = 0; i <= steps; i++) {
     const f = i / steps, t = roundN(dur * f, 3);
     const L = actorsByX[0] ? actorAt(actorsByX[0], t) : L0;
-    const R = actorsByX[1] ? actorAt(actorsByX[1], t) : R0;
+    const R = actorsByX[1] ? actorAt(actorsByX[1], t) : (solo ? L : R0);
     const mid = { x: (L.x + R.x) / 2, y: (L.y + R.y) / 2 };
     const oc = camAt(S.orig, t);
     let x = oc.x, y = oc.y, yaw = oc.yaw;
@@ -805,18 +897,30 @@ function applyPovPreset(pov) {
       newFov = 48;
       bannerText = `Over-the-Shoulder · behind ${actorsByX[1]?.id || "right"} → ${actorsByX[0]?.id || "left"} (48° FOV)`;
     } else if (pov === "reverse") {
-      const rx = oc.x - mid.x, ry = oc.y - mid.y;
-      x = mid.x - rx;
-      y = mid.y - ry;
+      // Across the action from the original camera, looking back at the people. Mirroring the camera
+      // through the people fails when it stands beside them, so go along the original view direction.
+      const f0 = fwdVec(oc.yaw), rr = (revDev * Math.PI) / 180;
+      const fo = [f0[0] * Math.cos(rr) - f0[1] * Math.sin(rr), f0[0] * Math.sin(rr) + f0[1] * Math.cos(rr)];
+      const d = Math.max(1.5, Math.hypot(oc.x - mid.x, oc.y - mid.y));
+      const p = clampBeforeWalls(S.scene, mid, { x: mid.x + fo[0] * d, y: mid.y + fo[1] * d });
+      x = p.x;
+      y = p.y;
       yaw = yawTowards(x, y, mid.x, mid.y);
       newFov = Math.min(72, Math.max(48, S.orig.camera.hfov_deg));
-      bannerText = `Reverse 180° Angle · opposite side of set (${Math.round(newFov)}° FOV)`;
+      bannerText = revDev
+        ? `Reverse Angle · cheated ${Math.abs(revDev)}° off a straight 180 so everyone fits (${Math.round(newFov)}° FOV)`
+        : `Reverse 180° Angle · opposite side of set (${Math.round(newFov)}° FOV)`;
     } else if (pov === "profile") {
-      x = mid.x + (sep * 0.5 + 1.65) * ux + 0.35 * nx;
-      y = mid.y + (sep * 0.5 + 1.65) * uy + 0.35 * ny;
+      const off = solo ? 0 : 0.35;
+      const p = clampBeforeWalls(S.scene, mid, {
+        x: mid.x + (sep * 0.5 + 1.65) * ux + off * nx,
+        y: mid.y + (sep * 0.5 + 1.65) * uy + off * ny,
+      });
+      x = p.x;
+      y = p.y;
       yaw = yawTowards(x, y, mid.x, mid.y);
       newFov = 54;
-      bannerText = `Side Profile POV · lateral two-shot (54° FOV)`;
+      bannerText = `Side Profile POV · ${solo ? "subject in profile" : "lateral two-shot"} (54° FOV)`;
     } else if (pov === "wide") {
       const fv = fwdVec(oc.yaw);
       x = oc.x - fv[0] * 1.15;
@@ -835,6 +939,23 @@ function applyPovPreset(pov) {
     track.push({ t, mmss: mmss(t), x: roundN(x, 4), y: roundN(y, 4), yaw_deg: roundN(yaw, 3) });
   }
 
+  if (pov === "reverse" || pov === "profile") {
+    // Walls can stop the camera close to the people; widen the lens until everyone stays in frame.
+    let need = 0;
+    for (const k of track) {
+      for (const a of S.scene.actors) {
+        const p = actorAt(a, k.t);
+        need = Math.max(need, Math.abs(wrap180(yawTowards(k.x, k.y, p.x, p.y) - k.yaw_deg)));
+      }
+    }
+    const fit = Math.min(110, Math.ceil(2 * need + 16));
+    if (fit > newFov) {
+      const small = fit - newFov < 6;
+      newFov = fit;
+      bannerText = bannerText.replace(/\(\d+° FOV\)/, `(${fit}° FOV)`);
+      if (!small) bannerText += " · lens widened to keep everyone in frame";
+    }
+  }
   S.scene.camera.hfov_deg = newFov;
   S.scene.camera.track = track;
   S.scene.camera.motion_segments = [{ t0: 0, t1: roundN(dur, 3), translation: "static", rotation: "none" }];
@@ -933,7 +1054,24 @@ function buildPushInTrack() {
   const f0 = fwdVec(c0.yaw);
   const tx = tgt0 ? tgt0.x : c0.x + f0[0] * 4, ty = tgt0 ? tgt0.y : c0.y + f0[1] * 4;
   const dx = tx - c0.x, dy = ty - c0.y, dist = Math.hypot(dx, dy);
-  const moveDist = Math.max(0.8, dist * 0.52);
+  const STANDOFF = 0.7;  // never closer than this to the target: the camera must not drive into a person
+  const moveDist = Math.min(Math.max(0.8, dist * 0.52), Math.max(0, dist - STANDOFF));
+  if (tgt0 && moveDist < 0.15) {  // no room to move: push in with the lens instead
+    pushUndo();
+    S.scene.camera.hfov_deg = roundN(Math.max(20, S.scene.camera.hfov_deg * 0.62), 1);
+    {  // a tighter lens must point at the target, or the target leaves the frame
+      for (const k of S.scene.camera.track) {
+        const p = entityPosAt(S.scene, tid, k.t);
+        if (p) k.yaw_deg = roundN(yawTowards(k.x, k.y, p.x, p.y), 3);
+      }
+      S.waypoints = extractWaypointsFromTrack(S.scene.camera.track, 5);
+    }
+    syncFovUI();
+    syncHistoryButtons();
+    markDirty(`Camera is already close to ${tid}: pushed in with a tighter lens (${Math.round(S.scene.camera.hfov_deg)}°).`);
+    startMapPreview();
+    return;
+  }
   const ux = dist > 0.05 ? dx / dist : f0[0], uy = dist > 0.05 ? dy / dist : f0[1];
   pushUndo();
   const wps = [];
@@ -985,25 +1123,16 @@ function commitDrawnStroke(pts) {
   const wps = [];
   for (let i = 0; i < sampled.length; i++) {
     const f = i / (sampled.length - 1), t = roundN(dur * f, 3), [x, y] = sampled[i];
-    const tgt = autoAim ? entityPosAt(S.scene, tid, t) : null;
-    const yaw = tgt ? yawTowards(x, y, tgt.x, tgt.y)
-      : yawTowards(sampled[Math.max(i - 1, 0)][0], sampled[Math.max(i - 1, 0)][1],
-                   sampled[Math.min(i + 1, sampled.length - 1)][0], sampled[Math.min(i + 1, sampled.length - 1)][1]);
+    // Look-At on: the chosen entity. Off: the people in the shot (facing along the path would point the
+    // camera at empty space); no people: keep the original camera's heading at that moment.
+    const tgt = (autoAim ? entityPosAt(S.scene, tid, t) : null) || subjectAt(S.scene, t);
+    const yaw = tgt ? yawTowards(x, y, tgt.x, tgt.y) : camAt(S.orig, t).yaw;
     wps.push({ t, mmss: mmss(t), x: roundN(x, 4), y: roundN(y, 4), yaw_deg: roundN(yaw, 3) });
   }
   S.waypoints = wps;
   bakeCameraCurve();
-  let segMove = "dolly_in";
-  if (autoAim && tid) {
-    const c = entityPosAt(S.scene, tid, dur / 2);
-    if (c) {
-      let sweep = 0;
-      for (let i = 1; i < sampled.length; i++) {
-        sweep += wrap180(deg(Math.atan2(sampled[i][1] - c.y, sampled[i][0] - c.x) - Math.atan2(sampled[i - 1][1] - c.y, sampled[i - 1][0] - c.x)));
-      }
-      if (Math.abs(sweep) > 35) segMove = sweep > 0 ? "arc_right" : "arc_left";
-    }
-  }
+  const subj = (autoAim ? entityPosAt(S.scene, tid, dur / 2) : null) || subjectAt(S.scene, dur / 2);
+  const segMove = pathMove(sampled, subj, wps[0].yaw_deg);
   S.scene.camera.motion_segments = [{ t0: 0, t1: roundN(dur, 3), translation: segMove, rotation: "none" }];
   S.lastOrbitAnchor = null; S.sel.cam = null;
   syncHistoryButtons();
@@ -1754,8 +1883,13 @@ function watchJob(id) {
       if (j.status !== "running") {
         clearInterval(S.jobTimer);
         if (j.status === "error") msg(`${j.kind} failed: ${j.error}`, true);
-        else if (j.kind === "reshoot") { setVideo(j.reshoot_url); msg(`Re-shoot ready. Conformance: ${
-          j.conformance?.score != null ? Math.round(j.conformance.score * 100) + "%" : "n/a"} (AI-generated)`); }
+        else if (j.kind === "reshoot") {
+          const c = j.conformance || {};
+          const what = c.kind === "continuity" ? "Continuity" : "Conformance";
+          const pct = c.score != null ? `${Math.round(c.score * 100)}% (${c.hits}/${c.usable})` : "n/a";
+          setVideo(j.reshoot_url);
+          msg(`Re-shoot ready. ${what}: ${pct} (AI-generated)${c.warning ? ". " + c.warning : ""}`, !!c.warning);
+        }
         else { msg(`Run finished in ${j.elapsed_s}s.`); await loadRuns(j.clip_id); }
       }
     } catch (e) { clearInterval(S.jobTimer); msg(e.message, true); }

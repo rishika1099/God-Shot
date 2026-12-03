@@ -113,22 +113,30 @@ def _usage(resp: Any) -> dict[str, int]:
 def _generate(model: str, contents: list[Any]) -> dict[str, Any]:
     from google.genai import types
 
+    from godshot import llm
     from godshot.config import get_model_client
 
     # Keep a reference: a temporary Client is garbage-collected mid-call and closes its httpx client
     # ("Cannot send a request, as the client has been closed").
     client = get_model_client()
-    t0 = time.perf_counter()
-    resp = client.models.generate_content(
-        model=model,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_json_schema=SceneV1.model_json_schema(by_alias=True),
-            thinking_config=types.ThinkingConfig(thinking_level=THINKING_LEVEL),
-        ),
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_json_schema=SceneV1.model_json_schema(by_alias=True),
+        thinking_config=types.ThinkingConfig(thinking_level=THINKING_LEVEL),
     )
-    return {"text": resp.text or "", "usage": _usage(resp), "latency_s": time.perf_counter() - t0}
+    chain = llm.model_chain(model)
+    t0 = time.perf_counter()
+    for i, m in enumerate(chain):  # rate limited (429) → next model; the repair pass handles bad JSON
+        try:
+            resp = client.models.generate_content(model=m, contents=contents, config=config)
+        except Exception as e:
+            if not llm.is_rate_limited(e) or i == len(chain) - 1:
+                raise
+            log.warning("%s is rate limited (429); extracting with %s instead", m, chain[i + 1])
+            continue
+        out = {"text": resp.text or "", "usage": _usage(resp), "latency_s": time.perf_counter() - t0}
+        return out | ({"model_used": m} if m != model else {})
+    raise AssertionError("unreachable")
 
 
 def _cached_call(key_parts: list[bytes | str], fn: Any, kind: str, stats: CallStats) -> dict[str, Any]:

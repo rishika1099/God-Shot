@@ -47,3 +47,39 @@ def test_eval_forwards_to_run_all(monkeypatch) -> None:
 def test_eval_rejects_bad_system(monkeypatch) -> None:
     monkeypatch.setattr(run_all, "_cli", lambda argv: 0)
     assert runner.invoke(app, ["eval", "--system", "nope"]).exit_code == 2
+
+
+def test_reshoot_check_uses_checked_path(monkeypatch, tmp_path: Path) -> None:
+    from godshot import reshoot
+
+    seen = {}
+
+    def fake_checked(clip, orig, edited, out, **kw):
+        seen.update(kw)
+        chk = {"score": 0.9, "kept": 9, "n": 10}
+        return {"label": "AI", "video": str(out / "v.mp4"), "best_take": 1, "continuity": "c.json",
+                "takes": [{"take": 1, "score": 0.9, "check": chk}]}  # fmt: skip
+
+    monkeypatch.setattr(reshoot, "reshoot_checked", fake_checked)
+    monkeypatch.setattr(reshoot, "reshoot_best", lambda *a, **k: (_ for _ in ()).throw(AssertionError))
+    scene = Path(__file__).resolve().parent.parent / "mocks" / "scene_mock.json"
+    args = ["reshoot", "c.mp4", "--orig", str(scene), "--edited", str(scene), "-o", str(tmp_path),
+            "--check", "2", "--look-match"]  # fmt: skip
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert seen["retries"] == 2 and seen["continuity"] == "auto" and seen["look_match"] is True
+    assert "continuity 0.90 (9/10)" in result.output
+
+
+def test_continuity_command_writes_sheet(monkeypatch, tmp_path: Path) -> None:
+    from godshot import continuity
+
+    sheet = continuity.ContinuitySheet(must_keep=["fog"], visibility="fog")
+    monkeypatch.setattr(continuity, "extract_sheet", lambda *a, **k: sheet)
+    scene = Path(__file__).resolve().parent.parent / "mocks" / "scene_mock.json"
+    out = tmp_path / "sheet.json"
+    result = runner.invoke(app, ["continuity", "c.mp4", "--orig", str(scene), "-o", str(out)])
+    assert result.exit_code == 0, result.output
+    assert continuity.ContinuitySheet.load(out) == sheet and "1 must-keep" in result.output
+    monkeypatch.setattr(continuity, "extract_sheet", lambda *a, **k: None)
+    assert runner.invoke(app, ["continuity", "c.mp4", "--orig", str(scene), "-o", str(out)]).exit_code == 1

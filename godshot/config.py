@@ -23,6 +23,8 @@ _DEFAULTS: dict[str, str] = {
     "GODSHOT_MODEL_EXTRACT": "gemini-4-argon",
     "GODSHOT_MODEL_CORRECT": "gemini-4-argon",
     "GODSHOT_MODEL_CHEAP": "gemini-4-hydrogen",
+    # Tried in order when a JSON model call hits a rate limit (HTTP 429 RESOURCE_EXHAUSTED), comma-separated.
+    "GODSHOT_MODEL_FALLBACKS": "gemini-4-argon,gemini-3.8-flash",
     "GODSHOT_MODEL_VERIFY": "gemini-decision-1",
     "GODSHOT_MODEL_RESHOOT": "gemini-omni-1.2-flash",
     "GODSHOT_MODEL_IMAGE": "",
@@ -66,6 +68,7 @@ class Config:
     FAL_KEY: str = ""
     VERTEX_PROJECT: str = ""
     VERTEX_LOCATION: str = "global"
+    MODEL_FALLBACKS: tuple[str, ...] = ()
 
     def __repr__(self) -> str:  # never leak the key into logs
         fields = {k: v for k, v in self.__dict__.items() if k not in ("API_KEY", "FAL_KEY")}
@@ -110,6 +113,7 @@ def load_config(require_key: bool = False) -> Config:
         FAL_KEY=os.environ.get("FAL_KEY", "").strip(),
         VERTEX_PROJECT=_env("GODSHOT_VERTEX_PROJECT"),
         VERTEX_LOCATION=_env("GODSHOT_VERTEX_LOCATION") or "global",
+        MODEL_FALLBACKS=tuple(m.strip() for m in _env("GODSHOT_MODEL_FALLBACKS").split(",") if m.strip()),
     )
 
 
