@@ -271,9 +271,9 @@ class TakeCheck(BaseModel):
     fix: str = ""
 
 
-CHECK_PROMPT = """The first {n_orig} images are frames of an ORIGINAL film shot. The next {n_take} images are
-frames of a NEW take that re-shoots the same moment from another camera angle (a different angle and framing
-are expected and fine; ignore any "AI-generated" badge).
+CHECK_PROMPT = """{faces}The next {n_orig} images are frames of an ORIGINAL film shot. The next {n_take}
+images are frames of a NEW take that re-shoots the same moment from another camera angle (a different angle
+and framing are expected and fine; ignore any "AI-generated" badge).
 
 Be strict about people: a person is only kept if they are the SAME character as in the original frames,
 with the same face shape, nose, eyes, proportions, age and how worn or clean they look. A lookalike in
@@ -410,6 +410,7 @@ def check_take(
     extra_items: Sequence[str] = (),
     n_orig: int = 5,
     size: int = 1024,
+    faces: Sequence[Path] = (),
 ) -> dict[str, Any] | None:
     """Score a take (use the UNLABELLED raw video) against `sheet.must_keep` plus `extra_items` (e.g.
     `camera_items`, so a take that ignores the requested angle fails). Returns
@@ -428,13 +429,22 @@ def check_take(
     # Faces need detail: enough original frames to see each person, at a size where a nose shape shows.
     orig = [_jpeg(p, size) for p in _frames(Path(orig_clip), n_orig, work_dir / "orig_frames")]
     new = [_jpeg(p, size) for p in _frames(Path(take), k, work_dir / "take_frames")]
-    prompt = CHECK_PROMPT.format(
-        n_orig=len(orig), n_take=len(new), items="\n".join(f"- {m}" for m in statements)
+    face_imgs = [_jpeg(Path(f), 768) for f in faces]
+    face_note = (
+        f"The first {len(face_imgs)} images are close-ups of the people's faces in the ORIGINAL shot; "
+        "compare every face in the new take against them.\n"
+        if face_imgs
+        else ""
     )
+    prompt = CHECK_PROMPT.format(
+        faces=face_note, n_orig=len(orig), n_take=len(new), items="\n".join(f"- {m}" for m in statements)
+    )
+    if not face_imgs:
+        prompt = prompt.replace("The next", "The first", 1)
     used: dict[str, str] = {}
 
     def call() -> dict[str, Any]:
-        parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in (*orig, *new)]
+        parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in (*face_imgs, *orig, *new)]
         data, m = llm.generate_json(
             model, [*parts, prompt], TakeCheck.model_json_schema(), client=get_model_client()
         )
@@ -442,7 +452,7 @@ def check_take(
         return data
 
     try:
-        key = [ingest.sha256_file(Path(take)), *orig, model, prompt, "take-check.v2"]
+        key = [ingest.sha256_file(Path(take)), *face_imgs, *orig, model, prompt, "take-check.v2"]
         res = TakeCheck.model_validate(cached(key, call, kind="continuity_check"))
     except Exception as e:
         log.warning("continuity check failed for %s (%s: %s)", Path(take).name, type(e).__name__, e)
@@ -459,4 +469,92 @@ def check_take(
     }
     work_dir.mkdir(parents=True, exist_ok=True)
     (work_dir / "continuity_check.json").write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    return out
+
+
+# --------------------------------------------------------------------------- face close-ups
+
+FACE_FRAMES = 8
+
+
+class _FaceBox(BaseModel):
+    person: int = Field(ge=0)
+    frame: int = Field(ge=0)
+    box: list[int] = Field(min_length=4, max_length=4)  # ymin, xmin, ymax, xmax on a 0..1000 grid
+
+
+class _FaceReply(BaseModel):
+    faces: list[_FaceBox] = Field(default_factory=list, max_length=12)
+
+
+FACE_PROMPT = """These {n} images are frames of one film shot, numbered 0 to {last}. The people are:
+{people}
+
+For each person, pick the ONE frame where their face is largest, sharpest and most visible (not turned
+away, not covered by a hand or another person), and give a box around their head and shoulders in that
+frame as [ymin, xmin, ymax, xmax] on a 0 to 1000 grid. Skip a person whose face is never visible.
+"""
+
+
+def face_refs(
+    clip: Path, scene_orig: SceneV1, out_dir: Path, model: str | None = None, max_side: int = 768
+) -> list[Path]:
+    """Close-up head-and-shoulders crop of each person, from the ORIGINAL clip, located by one cached model
+    call on a few frames (geometry-based crops miss people the map puts near the frame edge). Used as
+    identity references for the generator and shown to the take check. Returns [] on any failure."""
+    from google.genai import types
+    from PIL import Image
+
+    from godshot import ingest, llm
+    from godshot.reshoot import _jpeg
+
+    if not scene_orig.actors:
+        return []
+    model = model or load_config().MODEL_CHEAP
+    out_dir = Path(out_dir)
+    try:
+        info = ingest.probe(Path(clip), check_length=False)
+        last = info.duration_s - 1.2 / info.fps
+        ts = [min((i + 0.5) / FACE_FRAMES * info.duration_s, last) for i in range(FACE_FRAMES)]
+        frames = [ingest.frame_at(Path(clip), t, out_dir / "frames", max_w=1280) for t in ts]
+        imgs = [_jpeg(p, 1024) for p in frames]
+        people = "\n".join(f"{i}: {a.visual_description}" for i, a in enumerate(scene_orig.actors))
+        prompt = FACE_PROMPT.format(n=len(imgs), last=len(imgs) - 1, people=people)
+
+        def call() -> dict[str, Any]:
+            parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in imgs]
+            data, _ = llm.generate_json(
+                model, [*parts, prompt], _FaceReply.model_json_schema(), client=get_model_client()
+            )
+            return data
+
+        key = [ingest.sha256_file(Path(clip)), *imgs, model, prompt, "face-refs.v1"]
+        reply = _FaceReply.model_validate(cached(key, call, kind="continuity_faces"))
+    except Exception as e:
+        log.warning("face close-ups unavailable (%s: %s)", type(e).__name__, e)
+        return []
+    out: list[Path] = []
+    seen: set[int] = set()
+    for f in reply.faces:
+        if f.person in seen or f.person >= len(scene_orig.actors) or f.frame >= len(frames):
+            continue
+        y0, x0, y1, x1 = (max(0, min(1000, v)) / 1000 for v in f.box)
+        if y1 - y0 < 0.05 or x1 - x0 < 0.03:
+            continue
+        im = Image.open(frames[f.frame]).convert("RGB")
+        w, h = im.size
+        py, px = (y1 - y0) * 0.15, (x1 - x0) * 0.15  # a little room around the head
+        crop = im.crop((int(max(0, x0 - px) * w), int(max(0, y0 - py) * h),
+                        int(min(1, x1 + px) * w), int(min(1, y1 + py) * h)))  # fmt: skip
+        if min(crop.size) < 48:
+            continue
+        scale = max_side / max(crop.size)
+        if scale > 1:
+            crop = crop.resize((round(crop.size[0] * scale), round(crop.size[1] * scale)), Image.LANCZOS)
+        path = out_dir / f"face_{scene_orig.actors[f.person].id}.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        crop.save(path, quality=92)
+        out.append(path)
+        seen.add(f.person)
+    log.info("face close-ups: %d of %d people", len(out), len(scene_orig.actors))
     return out

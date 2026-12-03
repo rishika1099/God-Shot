@@ -1827,6 +1827,7 @@ def reshoot_checked(
     continuity: Any = "auto",
     retries: int = 1,
     threshold: float = 1.0,
+    auto_faces: bool = True,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Re-shoot, check the take against the continuity sheet's must-keep list (plus the new camera angle,
@@ -1836,7 +1837,9 @@ def reshoot_checked(
 
     Needs no Decisions API, so it works with Vertex alone. The sheet is saved to out_dir/continuity.json
     (edit it and pass the path to re-run). In reproject or blockout mode the guide video from the first take
-    is reused. Writes out_dir/reshoot_checked.mp4 (labelled) + reshoot_checked.json.
+    is reused. With `auto_faces` (and no hand-given identity_refs) a close-up of each person's face is cut
+    from the original (`continuity.face_refs`) and used as identity references and in the check.
+    Writes out_dir/reshoot_checked.mp4 (labelled) + reshoot_checked.json.
     """
     from godshot import continuity as cont
 
@@ -1847,6 +1850,13 @@ def reshoot_checked(
         sheet.save(out_dir / "continuity.json")
     kwargs.pop("action_fix", None)
     cam_items = cont.camera_items(scene_orig, scene_edited)
+    # Close-ups of each person's face: the generator keeps faces far better with them, and the check needs
+    # them to tell a lookalike from the same character. Hand-given identity stills win.
+    faces = list(kwargs.get("identity_refs") or ())
+    if not faces and sheet is not None and auto_faces:
+        faces = cont.face_refs(Path(clip), scene_orig, out_dir / "faces")
+        if faces:
+            kwargs["identity_refs"] = faces
     takes: list[dict[str, Any]] = []
     fix = ""
     for k in range(max(0, retries) + 1):
@@ -1862,7 +1872,9 @@ def reshoot_checked(
             kwargs.setdefault("novel_view_brief", meta.get("novel_view_brief", ""))
         unlabelled = work / "look_matched.mp4" if meta.get("look_match") else work / "raw.mp4"
         chk = (
-            cont.check_take(Path(clip), unlabelled, sheet, work / "continuity", extra_items=cam_items)
+            cont.check_take(
+                Path(clip), unlabelled, sheet, work / "continuity", extra_items=cam_items, faces=faces
+            )
             if sheet
             else None
         )
@@ -1885,6 +1897,7 @@ def reshoot_checked(
         "threshold": threshold,
         "continuity": str(out_dir / "continuity.json") if sheet is not None else None,
         "takes": takes,
+        "faces": [str(f) for f in faces],
     }
     summary["guide_real_footage"], summary["warning"] = _take_warning(best["video"])
     if summary["warning"]:

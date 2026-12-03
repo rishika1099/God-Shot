@@ -516,3 +516,58 @@ def test_camera_items_name_what_a_reverse_leaves_out() -> None:
     assert not any("person" in i and "NOT in the shot" in i for i in items)  # the person is still in view
     name = cont._short_name("The slender young man with short dark hair and light beige long-sleeved shirt")
     assert not name.lower().startswith("the ") and not name.endswith(" and") and len(name) <= 60
+
+
+def test_face_refs_crop_each_person(
+    clip: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scene = SceneV1.load(MOCK)
+    reply = {
+        "faces": [
+            {"person": 0, "frame": 2, "box": [100, 200, 600, 500]},
+            {"person": 0, "frame": 3, "box": [0, 0, 900, 900]},  # second box for the same person: ignored
+            {"person": 9, "frame": 1, "box": [0, 0, 500, 500]},  # no such person
+        ]
+    }
+
+    def gen(model, contents, config):
+        return SimpleNamespace(text=json.dumps(reply))
+
+    monkeypatch.setattr(cont, "get_model_client", lambda: _client(gen))
+    faces = cont.face_refs(clip, scene, tmp_path / "faces")
+    assert [f.name for f in faces] == [f"face_{scene.actors[0].id}.jpg"]
+    from PIL import Image
+
+    assert max(Image.open(faces[0]).size) == 768  # small crops are scaled up for the generator
+
+    def boom(model, contents, config):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(cont, "get_model_client", lambda: _client(boom))
+    assert cont.face_refs(clip, scene, tmp_path / "f2", model="other") == []  # never blocks a re-shoot
+
+
+@needs_ffmpeg
+def test_reshoot_checked_uses_face_refs(
+    clip: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompts: list[str] = []
+    monkeypatch.setattr(reshoot, "generate_video", _fake_gen(clip, prompts))
+    face = tmp_path / "face.jpg"
+    shutil.copyfile(reshoot.reference_images(clip, SceneV1.load(MOCK), tmp_path / "r")[0], face)
+    monkeypatch.setattr(cont, "face_refs", lambda *a, **k: [face])
+    seen = {}
+
+    def fake_check(orig, take, sheet, work_dir, **kw):
+        seen["faces"] = kw.get("faces")
+        return {"score": 1.0, "kept": 1, "n": 1, "items": [], "fix": ""}
+
+    monkeypatch.setattr(cont, "check_take", fake_check)
+    scene = SceneV1.load(MOCK)
+    r = reshoot.reshoot_checked(
+        clip, scene, scene, tmp_path / "out", continuity=cont.ContinuitySheet.model_validate(SHEET),
+        duration="2s",
+    )  # fmt: skip
+    assert seen["faces"] == [face] and r["faces"] == [str(face)]
+    meta = json.loads((reshoot.work_dir_for(Path(r["takes"][0]["video"])) / "reshoot.json").read_text())
+    assert meta["identity_refs"] == [str(face)] and "close-ups for the FACE" in prompts[0]
