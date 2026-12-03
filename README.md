@@ -116,6 +116,21 @@ Important details:
 - **Audio** from the original clip is carried into the 3D guide video.
 - **Every generated video** receives a visible "AI-generated re-shoot" label.
 
+### Keeping the original's look: continuity sheet, check, look transfer
+
+Video models fill in anything the prompt leaves out with their own defaults: clear sky, a hood that was never there, a collar that drops halfway. Three options keep a re-shoot looking like the same film:
+
+- **Continuity sheet** (`--continuity auto`, or a JSON path): one cached model call writes down, from the original clip, each person's face, hair, clothes and how they are worn, the setting, weather and atmosphere (fog, snow, dust, smoke) and how visibility changes over the shot, the light, the palette and the image texture, plus a must-keep list of yes/no statements. All of it goes into the prompt. Make the sheet first with `python -m godshot continuity CLIP --orig scene.json -o sheet.json`, fix any wrong line, and pass the file, so mistakes are caught before paying for a take. Hand-written `--appearance` text still replaces the sheet's people.
+- **Check and retry** (`--check N`): each take is checked frame by frame against the must-keep list, and failed items become fix lines for up to N more takes. The best take is kept as `reshoot_checked.mp4`. This needs no Decisions API, so it works with Vertex alone.
+- **Look transfer** (`--look-match`): measures haze, colour and grain in the original and moves the take toward them before the label is burned in. Haze is added only where the take is clearer than the original at the same moment, in the original's haze colour, more on far pixels when the 3D extras are installed. Letterbox bars are ignored.
+
+```bash
+python -m godshot reshoot CLIP --orig scene.json --edited edited.json -o out/reshoot \
+  --mode reproject --continuity auto --check 1 --look-match
+```
+
+When a model is rate limited (HTTP 429), JSON calls move on to the models in `GODSHOT_MODEL_FALLBACKS` and log which one answered.
+
 ### Optional: run the models on Vertex AI
 
 Argon, Hydrogen, and Omni can run on Vertex AI, billed to a Google Cloud project (for example one funded by course credits) instead of the Gemini API key. Sign in once, then set the project in `.env`:

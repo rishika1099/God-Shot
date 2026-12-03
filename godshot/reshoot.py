@@ -1054,9 +1054,7 @@ def performance_beats(
 ) -> list[dict[str, Any]]:
     """Timestamped action beats of the ORIGINAL clip (cached Gemini video call), so a re-shoot keeps the
     performance and only the camera changes. Returns [] (with a warning) if the call fails."""
-    from google.genai import types
-
-    from godshot import ingest
+    from godshot import ingest, llm
 
     cfg = load_config()
     model = model or cfg.MODEL_CHEAP
@@ -1070,16 +1068,11 @@ def performance_beats(
 
     def call() -> dict[str, Any]:
         uri = ingest.upload(clip)
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[ingest.video_part(uri, max(cfg.FPS, 4)), prompt],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=_Beats.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        data, _ = llm.generate_json(
+            model, [ingest.video_part(uri, max(cfg.FPS, 4)), prompt], _Beats.model_json_schema(),
+            client=get_model_client(),
         )
-        return json.loads(resp.text or "{}")
+        return data
 
     try:
         data = cached([ingest.sha256_file(clip), model, prompt, "beats.v2"], call, kind="performance")
@@ -1145,7 +1138,7 @@ def appearance_notes(
     close-up stills. Returns prompt text ("" if it fails, with a warning; it never blocks a re-shoot)."""
     from google.genai import types
 
-    from godshot import ingest
+    from godshot import ingest, llm
 
     cfg = load_config()
     model = model or cfg.MODEL_CHEAP
@@ -1158,16 +1151,10 @@ def appearance_notes(
         uri = ingest.upload(clip)
         contents: list[Any] = [ingest.video_part(uri, max(cfg.FPS, 4))]
         contents += [types.Part.from_bytes(data=s, mime_type="image/jpeg") for s in stills]
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[*contents, prompt],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=_Looks.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        data, _ = llm.generate_json(
+            model, [*contents, prompt], _Looks.model_json_schema(), client=get_model_client()
         )
-        return json.loads(resp.text or "{}")
+        return data
 
     try:
         key = [ingest.sha256_file(clip), *stills, model, prompt, "looks.v2"]
@@ -1350,6 +1337,8 @@ def reshoot(
     identity_refs: Sequence[Path] = (),
     lock_appearance: bool = False,
     appearance: str = "",
+    continuity: Any = None,
+    look_match: bool = False,
 ) -> Path:
     """Edited map → new AI-generated shot that follows it. Returns the LABELLED mp4 at `out`.
 
@@ -1366,6 +1355,10 @@ def reshoot(
     adds an APPEARANCE section (`appearance_notes`) saying how each person looks and wears their outfit.
     `appearance`: your own APPEARANCE text (e.g. "hood up, scarf over nose and mouth"); it replaces the
     generated notes, so nothing that matters can be left out or guessed wrong.
+    `continuity`: a `continuity.ContinuitySheet`, a path to one (JSON), or "auto" to extract it from the clip.
+    Its people, atmosphere, light, palette and must-keep list go into the prompt (hand-written `appearance`
+    still replaces its people). `look_match=True` moves the take's haze, grade and grain toward the original
+    (`lookmatch.match_look`) before the label is burned in.
     `direction` = (SceneBrief, Direction) from S14 `direct.prepare`: the geometric prompt is kept verbatim and
     the director's performance notes + must-keep list are appended (S14, Akash; opt-in).
     Artifacts go to `<out stem>_work/` (refs, blockout.mp4, raw.mp4 = unlabelled, reshoot.json).
@@ -1403,13 +1396,21 @@ def reshoot(
         ident_dir = work / "refs" / "identity"
         ident_dir.mkdir(parents=True, exist_ok=True)
         ident = []
-        for i, r in enumerate(list(identity_refs)[:MAX_REFS - 1]):  # keep ≥ 1 frame of the shot itself
+        keep = min(2, len(refs))  # keep up to 2 full frames of the shot itself (they carry its look)
+        for i, r in enumerate(list(identity_refs)[: MAX_REFS - keep]):
             dst = ident_dir / f"identity_{i}.jpg"
             dst.write_bytes(_jpeg(Path(r)))
             ident.append(dst)
         refs = [*ident, *refs][:MAX_REFS]
     ref_bytes = [r.read_bytes() for r in refs]
-    if appearance.strip():
+    sheet = _load_sheet(continuity, Path(clip), scene_orig, identity_refs)
+    if sheet is not None:
+        from godshot import continuity as cont
+
+        looks = cont.sheet_prompt(
+            sheet, time_scale=time_scale, people_text=appearance, identity_refs=bool(identity_refs)
+        )
+    elif appearance.strip():
         face_note = "; the first reference images are close-ups for the FACE and HAIR only"
         looks = (
             "APPEARANCE (keep EXACTLY the same in every frame and from every angle"
@@ -1429,6 +1430,8 @@ def reshoot(
     suffix = f"\n(Alternative take {take + 1}.)" if take else ""
     raw = work / "raw.mp4"
     effective_mode = mode
+    nv_brief = ""
+    guide: Path | None = None
     if mode == "reproject":
         from godshot import reproject
 
@@ -1486,7 +1489,17 @@ def reshoot(
         )  # fmt: skip
         prompt = _directed(base, direction) + fix_line + suffix
         generate_video(ref_bytes, prompt, raw, duration=f"{round(out_len):d}s", resolution=resolution)
-    out = burn_label(raw, Path(out))
+    look_stats = None
+    labelled_src = raw
+    if look_match:
+        from godshot import lookmatch
+
+        try:
+            look_stats = lookmatch.match_look(Path(clip), raw, work / "look_matched.mp4", seed=take)
+            labelled_src = work / "look_matched.mp4"
+        except Exception as e:  # never lose a paid take to the post pass
+            log.warning("look transfer failed (%s: %s); keeping the raw take", type(e).__name__, e)
+    out = burn_label(labelled_src, Path(out))
     meta = {
         "label": AI_LABEL,
         "backend": backend,
@@ -1502,6 +1515,10 @@ def reshoot(
         "beats": beats,
         "appearance": looks,
         "identity_refs": [str(r) for r in identity_refs],
+        "continuity": sheet.model_dump() if sheet is not None else None,
+        "look_match": look_stats,
+        "guide": str(guide) if guide is not None else None,
+        "novel_view_brief": nv_brief,
         "prompt": prompt,
         "refs": [str(r) for r in refs],
         "raw": str(raw),
@@ -1509,6 +1526,21 @@ def reshoot(
     }
     (work / "reshoot.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return out
+
+
+def _load_sheet(
+    continuity: Any, clip: Path, scene_orig: SceneV1, identity_refs: Sequence[Path]
+) -> Any:
+    """`continuity` argument → ContinuitySheet or None. "auto" extracts (cached); a str/Path loads JSON."""
+    if continuity is None or continuity == "":
+        return None
+    from godshot import continuity as cont
+
+    if isinstance(continuity, cont.ContinuitySheet):
+        return continuity
+    if str(continuity) == "auto":
+        return cont.extract_sheet(clip, scene_orig, identity_refs)
+    return cont.ContinuitySheet.load(Path(continuity))
 
 
 def _generate_guided(
@@ -1753,6 +1785,81 @@ def reshoot_best(
         json.dumps(summary, indent=2, default=str) + "\n", encoding="utf-8"
     )
     return summary
+
+
+def reshoot_checked(
+    clip: Path,
+    scene_orig: SceneV1,
+    scene_edited: SceneV1,
+    out_dir: Path,
+    continuity: Any = "auto",
+    retries: int = 1,
+    threshold: float = 1.0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Re-shoot, check the take against the continuity sheet's must-keep list, and retry with fix lines while
+    it scores under `threshold` (default: any failed item; at most `retries` extra takes). Keeps the best.
+    The fix lines are the checker's own, or, if it gave none, the failed items restated as instructions.
+
+    Needs no Decisions API, so it works with Vertex alone. The sheet is saved to out_dir/continuity.json
+    (edit it and pass the path to re-run). In reproject or blockout mode the guide video from the first take
+    is reused. Writes out_dir/reshoot_checked.mp4 (labelled) + reshoot_checked.json.
+    """
+    from godshot import continuity as cont
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sheet = _load_sheet(continuity, Path(clip), scene_orig, kwargs.get("identity_refs", ()))
+    if sheet is not None:
+        sheet.save(out_dir / "continuity.json")
+    kwargs.pop("action_fix", None)
+    takes: list[dict[str, Any]] = []
+    fix = ""
+    for k in range(max(0, retries) + 1):
+        path = reshoot(
+            clip, scene_orig, scene_edited, out_dir / f"take_{k + 1}.mp4",
+            take=k, continuity=sheet, action_fix=fix, **kwargs,
+        )  # fmt: skip
+        work = work_dir_for(path)
+        meta = json.loads((work / "reshoot.json").read_text(encoding="utf-8"))
+        reuse = meta.get("mode") == "reproject" and meta.get("guide") and "guide_override" not in kwargs
+        if k == 0 and reuse:
+            kwargs["guide_override"] = Path(meta["guide"])  # the 3D guide is the slow part: render it once
+            kwargs.setdefault("novel_view_brief", meta.get("novel_view_brief", ""))
+        unlabelled = work / "look_matched.mp4" if meta.get("look_match") else work / "raw.mp4"
+        chk = cont.check_take(Path(clip), unlabelled, sheet, work / "continuity") if sheet else None
+        takes.append({"take": k + 1, "video": str(path), "fix_used": fix,
+                      "score": chk["score"] if chk else None, "check": chk})  # fmt: skip
+        if chk is None or chk["score"] >= threshold:
+            break
+        fix = chk["fix"] or _fix_from_items(chk["items"])
+        if not fix:
+            break
+        log.info("continuity %.2f < %.2f on take %d; retrying with: %s", chk["score"], threshold, k + 1, fix)
+    best = max(takes, key=lambda r: (r["score"] is not None, r["score"] or 0.0, -r["take"]))
+    final = out_dir / "reshoot_checked.mp4"
+    shutil.copyfile(best["video"], final)
+    summary = {
+        "label": AI_LABEL,
+        "video": str(final),
+        "best_take": best["take"],
+        "score": best["score"],
+        "threshold": threshold,
+        "continuity": str(out_dir / "continuity.json") if sheet is not None else None,
+        "takes": takes,
+    }
+    (out_dir / "reshoot_checked.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+def _fix_from_items(items: Sequence[dict[str, Any]]) -> str:
+    """Failed must-keep items → one instruction line for the next take."""
+    failed = [i["item"].strip().rstrip(".") for i in items if not i.get("kept") and i.get("item", "").strip()]
+    if not failed:
+        return ""
+    return "The last take got these wrong. Make each one true from the first frame to the last: " + "; ".join(
+        failed
+    ) + "."
 
 
 def conformance(

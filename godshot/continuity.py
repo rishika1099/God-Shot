@@ -1,0 +1,342 @@
+"""Continuity sheet: what the original shot looks like, written down once, used by every re-shoot.
+
+A video model fills anything the prompt leaves out with its own defaults (clear sky, a hood that was never
+there, a collar that drops halfway). The sheet records, from the ORIGINAL clip:
+
+- each person's face and hair, every garment AND how it is worn, what they hold;
+- the setting, weather and atmosphere (fog, snow, dust, smoke, rain) and how visibility changes over time;
+- light, colour palette and image texture (grain, softness);
+- `must_keep`: short yes/no statements a checker can test on a generated take.
+
+`extract_sheet` makes it (one cached model call); people can edit the JSON before rendering.
+`sheet_prompt` turns it into prompt text. `check_take` tests a generated take against `must_keep` and
+writes fix lines for a retry (no Decisions API needed).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from godshot.cache import cached
+from godshot.config import get_model_client, load_config
+from godshot.schema import SceneV1
+
+log = logging.getLogger(__name__)
+
+SHEET_VERSION = "continuity.v1"
+VISIBILITY = ("clear", "light haze", "fog", "dense fog or whiteout", "dark")
+
+
+class WardrobeItem(BaseModel):
+    item: str
+    how_worn: str = ""
+
+
+class PersonLook(BaseModel):
+    who: str
+    face_and_hair: str = ""
+    wardrobe: list[WardrobeItem] = Field(default_factory=list)
+    holds: str = ""
+
+
+class AtmosphereSpan(BaseModel):
+    t0: float = Field(ge=0)
+    t1: float = Field(ge=0)
+    description: str
+
+
+class ContinuitySheet(BaseModel):
+    version: str = SHEET_VERSION
+    people: list[PersonLook] = Field(default_factory=list)
+    setting: str = ""
+    weather: str = ""
+    visibility: str = ""
+    atmosphere_over_time: list[AtmosphereSpan] = Field(default_factory=list)
+    lighting: str = ""
+    palette: str = ""
+    texture: str = ""
+    must_keep: list[str] = Field(default_factory=list)
+
+    def save(self, path: Path) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        return path
+
+    @classmethod
+    def load(cls, path: Path) -> ContinuitySheet:
+        return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
+
+
+def _short(n: int) -> Any:
+    return Field(max_length=n)
+
+
+class _WardrobeReply(BaseModel):
+    item: str = _short(80)
+    how_worn: str = _short(200)
+
+
+class _PersonReply(BaseModel):
+    who: str = _short(160)
+    face_and_hair: str = _short(300)
+    wardrobe: list[_WardrobeReply] = Field(max_length=8)
+    holds: str = _short(120)
+
+
+class _SpanReply(BaseModel):
+    t0: float
+    t1: float
+    description: str = _short(200)
+
+
+class _SheetReply(BaseModel):
+    """What the model must return: every field required, every string capped, so a reply cannot spend its
+    budget on one field and leave the rest empty."""
+
+    people: list[_PersonReply] = Field(max_length=6)
+    setting: str = _short(240)
+    weather: str = _short(240)
+    visibility: str = _short(40)
+    atmosphere_over_time: list[_SpanReply] = Field(min_length=1, max_length=6)
+    lighting: str = _short(200)
+    palette: str = _short(200)
+    texture: str = _short(160)
+    must_keep: list[str] = Field(min_length=4, max_length=12)
+
+
+def _complete(data: dict[str, Any]) -> None:
+    """Reject a reply that is cut short or missing the parts the re-shoot depends on."""
+    try:
+        reply = _SheetReply.model_validate(data)
+    except Exception as e:
+        raise ValueError(f"incomplete continuity sheet: {e}") from e
+    if not reply.weather.strip() or not reply.visibility.strip():
+        raise ValueError("continuity sheet without weather or visibility")
+
+
+SHEET_PROMPT = """You are a film continuity supervisor watching one continuous shot, {dur:.1f} seconds long,
+plus maybe extra close-up stills of the same people. A video generator will re-shoot this moment from a new
+camera angle. Write down everything it must keep so the new shot looks like the SAME film.
+
+Name people with these exact descriptions:
+{names}
+
+Fill in:
+- people: for each person, face_and_hair (face, eyes, skin, hair colour, length, style, how the wind moves
+  it); wardrobe: every garment and exactly how it is worn (hood up or down, collar up over the mouth or
+  open, scarf, gloves, buttons) and whether that changes during the shot; holds: what each hand holds.
+  Close-up stills may show other scenes and clothes: use them for the face and hair only.
+- setting: the place, ground and background in one or two sentences.
+- weather: precipitation, wind, and particles in the air (snow, dust, smoke, rain), with direction. One
+  or two sentences.
+- visibility: one of {vis}.
+- atmosphere_over_time: time spans (seconds) saying how visibility and atmosphere change, e.g. a person
+  starting as a faint shape inside fog and becoming clear as they approach. Use one span if nothing changes.
+- lighting: direction, softness, time of day, how it changes.
+- palette: dominant colours, saturation and contrast.
+- texture: film grain, softness, motion blur, depth of field.
+- must_keep: 6 to 12 short statements a person could answer yes or no from a single frame of a new take
+  (e.g. "the air is thick with blowing snow", "her collar covers her nose and mouth"). Cover the
+  atmosphere, every person's look and how they wear their clothes, and the colour palette.
+Describe only what is visible. Keep every field short and fill in every field. Never use camera words
+like "foreground" or "left of frame".
+"""
+
+
+def _names(scene: SceneV1) -> str:
+    return "\n".join(f"- {a.visual_description}" for a in scene.actors) or "- (no people)"
+
+
+def extract_sheet(
+    clip: Path,
+    scene_orig: SceneV1,
+    identity_refs: Sequence[Path] = (),
+    model: str | None = None,
+) -> ContinuitySheet | None:
+    """One cached video call on the ORIGINAL clip. Returns None (with a warning) if it fails, so a re-shoot
+    never blocks on it."""
+    from google.genai import types
+
+    from godshot import ingest, llm
+    from godshot.reshoot import _jpeg
+
+    cfg = load_config()
+    model = model or cfg.MODEL_CHEAP
+    clip = Path(clip)
+    prompt = SHEET_PROMPT.format(
+        dur=scene_orig.clip.duration_s, names=_names(scene_orig), vis=", ".join(f'"{v}"' for v in VISIBILITY)
+    )
+    stills = [_jpeg(Path(r)) for r in identity_refs]
+
+    def call() -> dict[str, Any]:
+        uri = ingest.upload(clip)
+        contents: list[Any] = [ingest.video_part(uri, max(cfg.FPS, 4))]
+        contents += [types.Part.from_bytes(data=s, mime_type="image/jpeg") for s in stills]
+        data, used = llm.generate_json(
+            model, [*contents, prompt], _SheetReply.model_json_schema(), client=get_model_client(),
+            check=_complete,
+        )  # fmt: skip
+        log.info("continuity sheet written by %s", used)
+        return data
+
+    try:
+        key = [ingest.sha256_file(clip), *stills, model, prompt, SHEET_VERSION, "reply.v2"]
+        sheet = ContinuitySheet.model_validate(cached(key, call, kind="continuity"))
+    except Exception as e:
+        log.warning("continuity sheet unavailable for %s (%s: %s)", clip.name, type(e).__name__, e)
+        return None
+    dur = scene_orig.clip.duration_s
+    spans = []
+    for a in sorted(sheet.atmosphere_over_time, key=lambda a: a.t0):
+        t0, t1 = min(a.t0, dur), min(max(a.t1, a.t0), dur)
+        if a.description.strip():
+            spans.append(AtmosphereSpan(t0=round(t0, 2), t1=round(t1, 2), description=a.description.strip()))
+    sheet.atmosphere_over_time = spans
+    sheet.must_keep = [m.strip() for m in sheet.must_keep if m.strip()][:12]
+    sheet.version = SHEET_VERSION
+    return sheet
+
+
+def _person_lines(sheet: ContinuitySheet) -> list[str]:
+    lines = []
+    for p in sheet.people:
+        wear = "; ".join(f"{w.item} ({w.how_worn})" if w.how_worn else w.item for w in p.wardrobe)
+        parts = [
+            p.face_and_hair.strip(),
+            f"Outfit: {wear}." if wear else "",
+            f"Holds: {p.holds}." if p.holds else "",
+        ]
+        lines.append(f"- {p.who.strip()}: " + " ".join(x for x in parts if x))
+    return lines
+
+
+def sheet_prompt(
+    sheet: ContinuitySheet, time_scale: float = 1.0, people_text: str = "", identity_refs: bool = False
+) -> str:
+    """Prompt text for a re-shoot. `people_text` (hand-written appearance) replaces the sheet's people.
+    `time_scale` > 1 means the take plays the shot faster, so atmosphere times shrink to match."""
+    out = []
+    face = "; the first reference images are close-ups for the FACE and HAIR only" if identity_refs else ""
+    people = people_text.strip() or "\n".join(_person_lines(sheet))
+    if people:
+        out.append(f"APPEARANCE (keep EXACTLY the same in every frame and from every angle{face}):\n{people}")
+    look = [
+        f"- Setting: {sheet.setting}" if sheet.setting else "",
+        f"- Weather: {sheet.weather}" if sheet.weather else "",
+        f"- Visibility: {sheet.visibility}" if sheet.visibility else "",
+        f"- Lighting: {sheet.lighting}" if sheet.lighting else "",
+        f"- Colour: {sheet.palette}" if sheet.palette else "",
+        f"- Image texture: {sheet.texture}" if sheet.texture else "",
+    ]
+    look += [
+        f"- {a.t0 / time_scale:.1f}s to {a.t1 / time_scale:.1f}s: {a.description}"
+        for a in sheet.atmosphere_over_time
+    ]
+    look = [x for x in look if x]
+    if look:
+        out.append(
+            "ATMOSPHERE AND LOOK (match the original shot exactly; this matters as much as the people; never "
+            "clear up the air or change the weather):\n" + "\n".join(look)
+        )
+    if sheet.must_keep:
+        out.append("MUST STAY TRUE IN EVERY FRAME:\n" + "\n".join(f"- {m}" for m in sheet.must_keep))
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- checking a take
+
+
+class ItemCheck(BaseModel):
+    item: str
+    kept: bool
+    seen: str = ""
+
+
+class TakeCheck(BaseModel):
+    items: list[ItemCheck] = Field(default_factory=list)
+    fix: str = ""
+
+
+CHECK_PROMPT = """The first {n_orig} images are frames of an ORIGINAL film shot. The next {n_take} images are
+frames of a NEW take that re-shoots the same moment from another camera angle (a different angle and framing
+are expected and fine; ignore any "AI-generated" badge).
+
+For each statement below, say whether it is true in the NEW take across its frames (kept), and in a few
+words what you see instead if not (seen):
+{items}
+
+Then write `fix`: one short paragraph of direct instructions for the video generator that would make every
+failed statement true in the next take (e.g. "Keep the air filled with thick blowing snow from the first
+frame to the last; she starts as a faint shape in the fog"). Leave it empty if everything is kept.
+"""
+
+
+def _frames(video: Path, k: int, out_dir: Path) -> list[Path]:
+    from godshot import ingest
+
+    info = ingest.probe(video, check_length=False)
+    last = info.duration_s - 1.2 / info.fps
+    return [ingest.frame_at(video, min((i + 0.5) / k * info.duration_s, last), out_dir) for i in range(k)]
+
+
+def check_take(
+    orig_clip: Path,
+    take: Path,
+    sheet: ContinuitySheet,
+    work_dir: Path,
+    k: int = 6,
+    model: str | None = None,
+) -> dict[str, Any] | None:
+    """Score a take (use the UNLABELLED raw video) against `sheet.must_keep`. Returns
+    {"score", "kept", "n", "items", "fix", "model"}, or None when there is nothing to check or the call
+    fails."""
+    from google.genai import types
+
+    from godshot import ingest, llm
+    from godshot.reshoot import _jpeg
+
+    if not sheet.must_keep:
+        return None
+    model = model or load_config().MODEL_CHEAP
+    work_dir = Path(work_dir)
+    orig = [_jpeg(p, 768) for p in _frames(Path(orig_clip), 3, work_dir / "orig_frames")]
+    new = [_jpeg(p, 768) for p in _frames(Path(take), k, work_dir / "take_frames")]
+    prompt = CHECK_PROMPT.format(
+        n_orig=len(orig), n_take=len(new), items="\n".join(f"- {m}" for m in sheet.must_keep)
+    )
+    used: dict[str, str] = {}
+
+    def call() -> dict[str, Any]:
+        parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in (*orig, *new)]
+        data, m = llm.generate_json(
+            model, [*parts, prompt], TakeCheck.model_json_schema(), client=get_model_client()
+        )
+        used["model"] = m
+        return data
+
+    try:
+        key = [ingest.sha256_file(Path(take)), *orig, model, prompt, "take-check.v1"]
+        res = TakeCheck.model_validate(cached(key, call, kind="continuity_check"))
+    except Exception as e:
+        log.warning("continuity check failed for %s (%s: %s)", Path(take).name, type(e).__name__, e)
+        return None
+    n = len(res.items) or len(sheet.must_keep)
+    kept = sum(i.kept for i in res.items)
+    out = {
+        "score": round(kept / max(n, 1), 3),
+        "kept": kept,
+        "n": n,
+        "items": [i.model_dump() for i in res.items],
+        "fix": res.fix.strip(),
+        "model": used.get("model", model),
+    }
+    work_dir.mkdir(parents=True, exist_ok=True)
+    (work_dir / "continuity_check.json").write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    return out

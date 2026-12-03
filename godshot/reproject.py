@@ -1051,17 +1051,14 @@ def analyze_novel_view(
     prompt = NOVEL_VIEW_PROMPT.format(labels=", ".join(labels))
 
     def call() -> str:
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[
-                types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        from godshot import llm
+
+        text, _ = llm.generate_text(
+            model,
+            [types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"), prompt],
+            client=get_model_client(),
         )
-        return (resp.text or "").strip()
+        return text
 
     try:
         text = cached(
