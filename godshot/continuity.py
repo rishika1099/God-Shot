@@ -82,7 +82,7 @@ def _short(n: int) -> Any:
 
 class _WardrobeReply(BaseModel):
     item: str = _short(80)
-    how_worn: str = _short(200)
+    how_worn: str = _short(240)
 
 
 class _PersonReply(BaseModel):
@@ -128,17 +128,21 @@ SHEET_PROMPT = """You are a film continuity supervisor watching one continuous s
 plus maybe extra close-up stills of the same people. A video generator will re-shoot this moment from a new
 camera angle. Write down everything it must keep so the new shot looks like the SAME film.
 
-Name people with these exact descriptions:
+Name people with these exact descriptions (labels from a quick first pass: use them as names, but they can
+be wrong about clothes, so describe the clothes you actually SEE):
 {names}
-
+{closeups}
 Fill in:
 - people: for each person, design: what makes THIS character recognisable and different from a generic
   person of the same kind, as an artist would brief a lookalike: head and face shape, nose, jaw, eyes,
   proportions and build, age, posture, how stylised or caricatured they are, how clean or worn they look;
   face_and_hair (face, eyes, skin, hair colour, length, style, how the wind moves
   it); wardrobe: every garment and exactly how it is worn (hood up or down, collar up over the mouth or
-  open, scarf, gloves, buttons) and whether that changes during the shot; holds: what each hand holds.
-  Close-up stills may show other scenes and clothes: use them for the face and hair only.
+  open, scarf, gloves, buttons) and whether that changes during the shot. For each garment give its fit
+  (skin-tight, fitted, loose, baggy), its condition (clean, worn, grimy, stained, torn, patched), and any
+  straps, belts, harnesses or bands over it; generators default to clean, loose, generic clothes, so these
+  details matter most; holds: what each hand holds.
+  {still_rule}
 - setting: the place, ground and background in one or two sentences.
 - weather: precipitation, wind, and particles in the air (snow, dust, smoke, rain), with direction. One
   or two sentences.
@@ -165,9 +169,11 @@ def extract_sheet(
     scene_orig: SceneV1,
     identity_refs: Sequence[Path] = (),
     model: str | None = None,
+    shot_closeups: Sequence[Path] = (),
 ) -> ContinuitySheet | None:
     """One cached video call on the ORIGINAL clip. Returns None (with a warning) if it fails, so a re-shoot
-    never blocks on it."""
+    never blocks on it. `identity_refs` may come from elsewhere in the film (face and hair only);
+    `shot_closeups` are crops of THIS shot (`face_refs`), so they are trusted for clothes too."""
     from google.genai import types
 
     from godshot import ingest, llm
@@ -176,10 +182,26 @@ def extract_sheet(
     cfg = load_config()
     model = model or cfg.MODEL_CHEAP
     clip = Path(clip)
-    prompt = SHEET_PROMPT.format(
-        dur=scene_orig.clip.duration_s, names=_names(scene_orig), vis=", ".join(f'"{v}"' for v in VISIBILITY)
+    n_id, n_shot = len(identity_refs), len(shot_closeups)
+    closeups = (
+        f"After the video come {n_id + n_shot} still(s)"
+        + (f": the first {n_id} are close-ups from elsewhere in the film" if n_id else "")
+        + (f"{'; the last' if n_id else ': all'} {n_shot} are close-ups cut from THIS shot" if n_shot else "")
+        + ".\n"
+        if n_id + n_shot
+        else ""
     )
-    stills = [_jpeg(Path(r)) for r in identity_refs]
+    still_rule = (
+        "Close-ups from THIS shot show the real clothes: trust them over the labels. "
+        if n_shot
+        else ""
+    ) + ("Close-ups from elsewhere in the film may show other clothes: use those for the face and hair only."
+         if n_id else "")  # fmt: skip
+    prompt = SHEET_PROMPT.format(
+        dur=scene_orig.clip.duration_s, names=_names(scene_orig), vis=", ".join(f'"{v}"' for v in VISIBILITY),
+        closeups=closeups, still_rule=still_rule.strip(),
+    )  # fmt: skip
+    stills = [_jpeg(Path(r)) for r in (*identity_refs, *shot_closeups)]
 
     def call() -> dict[str, Any]:
         uri = ingest.upload(clip)
@@ -233,7 +255,10 @@ def sheet_prompt(
     face = "; the first reference images are close-ups for the FACE and HAIR only" if identity_refs else ""
     people = people_text.strip() or "\n".join(_person_lines(sheet))
     if people:
-        out.append(f"APPEARANCE (keep EXACTLY the same in every frame and from every angle{face}):\n{people}")
+        out.append(
+            f"APPEARANCE (keep EXACTLY the same in every frame and from every angle{face}; this wins over "
+            f"any other description of the people in this prompt):\n{people}"
+        )
     look = [
         f"- Setting: {sheet.setting}" if sheet.setting else "",
         f"- Weather: {sheet.weather}" if sheet.weather else "",

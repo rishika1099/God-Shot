@@ -571,3 +571,28 @@ def test_reshoot_checked_uses_face_refs(
     assert seen["faces"] == [face] and r["faces"] == [str(face)]
     meta = json.loads((reshoot.work_dir_for(Path(r["takes"][0]["video"])) / "reshoot.json").read_text())
     assert meta["identity_refs"] == [str(face)] and "close-ups for the FACE" in prompts[0]
+
+
+def test_extract_sheet_trusts_shot_closeups_for_clothes(
+    clip: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from godshot import ingest
+
+    prompts = []
+
+    def gen(model, contents, config):
+        prompts.append(next(c for c in contents if isinstance(c, str)))
+        return SimpleNamespace(text=json.dumps(SHEET))
+
+    monkeypatch.setattr(ingest, "upload", lambda c: f"inline:{c}")
+    monkeypatch.setattr(cont, "get_model_client", lambda: _client(gen))
+    scene = SceneV1.load(MOCK)
+    still = reshoot.reference_images(clip, scene, tmp_path / "r")[0]
+    cont.extract_sheet(clip, scene, shot_closeups=[still])
+    assert "cut from THIS shot" in prompts[-1] and "trust them over the labels" in prompts[-1]
+    assert "be wrong about clothes" in prompts[-1]
+    cont.extract_sheet(clip, scene, identity_refs=[still])
+    assert "face and hair only" in prompts[-1] and "THIS shot show" not in prompts[-1]
+    assert "this wins over any other description" in cont.sheet_prompt(
+        cont.ContinuitySheet.model_validate(SHEET)
+    )

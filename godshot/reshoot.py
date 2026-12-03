@@ -1560,7 +1560,11 @@ def reshoot(
 
 
 def _load_sheet(
-    continuity: Any, clip: Path, scene_orig: SceneV1, identity_refs: Sequence[Path]
+    continuity: Any,
+    clip: Path,
+    scene_orig: SceneV1,
+    identity_refs: Sequence[Path],
+    shot_closeups: Sequence[Path] = (),
 ) -> Any:
     """`continuity` argument → ContinuitySheet or None. "auto" extracts (cached); a str/Path loads JSON."""
     if continuity is None or continuity == "":
@@ -1570,7 +1574,7 @@ def _load_sheet(
     if isinstance(continuity, cont.ContinuitySheet):
         return continuity
     if str(continuity) == "auto":
-        return cont.extract_sheet(clip, scene_orig, identity_refs)
+        return cont.extract_sheet(clip, scene_orig, identity_refs, shot_closeups=shot_closeups)
     return cont.ContinuitySheet.load(Path(continuity))
 
 
@@ -1845,18 +1849,20 @@ def reshoot_checked(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    sheet = _load_sheet(continuity, Path(clip), scene_orig, kwargs.get("identity_refs", ()))
+    # Close-ups of each person from this shot: the generator keeps faces far better with them, the sheet reads
+    # the real clothes from them, and the check needs them to tell a lookalike from the same character.
+    # Hand-given identity stills win.
+    given = list(kwargs.get("identity_refs") or ())
+    faces = given
+    if not given and continuity not in (None, "") and auto_faces:
+        faces = cont.face_refs(Path(clip), scene_orig, out_dir / "faces")
+    sheet = _load_sheet(continuity, Path(clip), scene_orig, given, shot_closeups=[] if given else faces)
     if sheet is not None:
         sheet.save(out_dir / "continuity.json")
+    if faces and not given and sheet is not None:
+        kwargs["identity_refs"] = faces
     kwargs.pop("action_fix", None)
     cam_items = cont.camera_items(scene_orig, scene_edited)
-    # Close-ups of each person's face: the generator keeps faces far better with them, and the check needs
-    # them to tell a lookalike from the same character. Hand-given identity stills win.
-    faces = list(kwargs.get("identity_refs") or ())
-    if not faces and sheet is not None and auto_faces:
-        faces = cont.face_refs(Path(clip), scene_orig, out_dir / "faces")
-        if faces:
-            kwargs["identity_refs"] = faces
     takes: list[dict[str, Any]] = []
     fix = ""
     for k in range(max(0, retries) + 1):
