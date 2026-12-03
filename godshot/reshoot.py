@@ -917,14 +917,13 @@ def _polish(text: str) -> str:
     prompt = f"{rules}\n\nSHOT DESCRIPTION:\n{text}"
 
     def call() -> str:
-        from google.genai import types
+        from godshot import llm
 
-        resp = get_model_client().models.generate_content(
-            model=cfg.MODEL_CHEAP,
-            contents=prompt,
-            config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level="LOW")),
-        )
-        return (resp.text or "").strip() or text
+        try:
+            out, _ = llm.generate_text(cfg.MODEL_CHEAP, [prompt], client=get_model_client())
+        except llm.AllModelsBusy:
+            return text
+        return out or text
 
     return cached([cfg.MODEL_CHEAP, prompt], call, kind="shot_description")
 
@@ -2098,19 +2097,15 @@ def compare_action_frames(
     prompt = ACTION_COMPARE_PROMPT.format(labels=", ".join(labels))
 
     def call() -> dict[str, Any]:
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[
-                types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=ActionComparison.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        from godshot import llm
+
+        data, _ = llm.generate_json(
+            model,
+            [types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"), prompt],
+            ActionComparison.model_json_schema(),
+            client=get_model_client(),
         )
-        return json.loads(resp.text or "{}")
+        return data
 
     try:
         data = cached(

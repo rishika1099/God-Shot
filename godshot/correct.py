@@ -282,9 +282,14 @@ def _is_transient_error(err: Exception) -> bool:
 
 
 def _generate_with_retry(client: Any, *, model: str, contents: Any, config: Any) -> Any:
+    from godshot import llm
+
+    def once(m: str) -> Any:
+        return client.models.generate_content(model=m, contents=contents, config=config)
+
     for attempt in range(len(_RETRY_BACKOFFS_S) + 1):
         try:
-            return client.models.generate_content(model=model, contents=contents, config=config)
+            return llm.with_fallback(model, once)[0]  # 429: next model at once; other transients: back off
         except Exception as err:
             if attempt >= len(_RETRY_BACKOFFS_S) or not _is_transient_error(err):
                 raise

@@ -212,3 +212,34 @@ def test_loop_log_s06_bank_fields_map_to_pass_rate(client: TestClient, tmp_path:
     got = client.get("/api/run/mock_001").json()["loop_log"]
     assert [e["n_checks"] for e in got] == [60, 73, 10]
     assert got[1]["score_prev"] == 0.76  # original fields are preserved
+
+
+def test_reshoot_without_decisions_key_uses_continuity_check(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from godshot import reproject, reshoot
+
+    clip = tmp_path / "uploads" / "mock_001.mp4"
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    clip.write_bytes(b"video")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setattr("godshot.config.load_dotenv", lambda *a, **k: None)
+    load_config.cache_clear()
+    monkeypatch.setattr(reproject, "available", lambda: False)
+    seen = {}
+
+    def fake_checked(c, orig, edited, out_dir, **kw):
+        seen.update(kw)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "reshoot_checked.mp4").write_bytes(b"v")
+        chk = {"score": 0.75, "kept": 6, "n": 8}
+        return {"video": str(out_dir / "reshoot_checked.mp4"), "best_take": 1, "score": 0.75,
+                "takes": [{"take": 1, "score": 0.75, "check": chk}]}  # fmt: skip
+
+    monkeypatch.setattr(reshoot, "reshoot_checked", fake_checked)
+    monkeypatch.setattr(reshoot, "reshoot_best", lambda *a, **k: pytest.fail("needs the Decisions API"))
+    j = _wait(client, client.post("/api/run/mock_001/reshoot", json={}).json()["job_id"])
+    assert j["status"] == "done", j
+    assert j["conformance"]["kind"] == "continuity" and j["conformance"]["hits"] == 6
+    assert seen["continuity"] == "auto" and seen["look_match"] is True and seen["mode"] == "blockout"

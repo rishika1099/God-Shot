@@ -86,3 +86,7 @@ From an EDITED map, generate a new shot with Omni, then verify whether the gener
   - Identity stills now leave room for 2 full frames of the shot (they carry its look), up from 1.
   - Live on the Sintel snow shot (3D guide, 2 trailer close-ups, no hand-written text): the sheet found the whiteout, her emerging as a silhouette, the collar over her mouth and the hood down. Take 1 kept 7 of 8 items (it thinned the snow mid-shot), so the loop retried with that item as a fix line; take 2 kept 8 of 8 (fog through the whole shot, collar up the whole time) and was kept. Hydrogen hit 429 on the sheet call and the fallback answered.
   - Tests: `tests/test_continuity.py` (18, offline), 2 CLI tests.
+
+- Multi-clip test (Elephants Dream, Big Buck Bunny, Sintel): every model call now falls back on 429; the web route uses reshoot_checked with continuity and look transfer when there is no Gemini key.
+- Editor fixes: drawn paths aim at the Look-At target, else the actors' centre, and are labelled arc, dolly or truck by their sweep; Reverse goes 180 degrees across the line and stops before walls; Push In keeps a 0.7 m standoff and becomes a lens push when the camera is already close; Over-Shoulder needs two actors; Side Profile works on one actor.
+- Gap: no camera height or tilt in the editor map.

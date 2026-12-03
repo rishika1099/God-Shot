@@ -39,9 +39,27 @@ def model_chain(model: str) -> list[str]:
     return out
 
 
+def with_fallback(model: str, call: Any) -> tuple[Any, str]:
+    """Run `call(model_id)`; on a rate limit (429) run it again with the next model in the chain.
+    Returns (result, model that answered). For call sites that need the raw response."""
+    chain = model_chain(model)
+    for i, m in enumerate(chain):
+        try:
+            out = call(m)
+        except Exception as e:
+            if not is_rate_limited(e) or i == len(chain) - 1:
+                raise
+            log.warning("%s is rate limited (429); trying %s", m, chain[i + 1])
+            continue
+        if i:
+            log.info("answered by fallback model %s", m)
+        return out, m
+    raise AssertionError("unreachable")
+
+
 def _first_answer(
     model: str,
-    contents: Sequence[Any],
+    contents: str | Sequence[Any],
     config: Any,
     parse: Any,
     client: Any | None,
@@ -54,7 +72,8 @@ def _first_answer(
     for i, m in enumerate(chain):
         nxt = f"; trying {chain[i + 1]}" if i + 1 < len(chain) else ""
         try:
-            resp = client.models.generate_content(model=m, contents=list(contents), config=config)
+            parts = contents if isinstance(contents, str) else list(contents)
+            resp = client.models.generate_content(model=m, contents=parts, config=config)
         except Exception as e:
             if not is_rate_limited(e):
                 raise
@@ -80,7 +99,7 @@ def _first_answer(
 
 def generate_json(
     model: str,
-    contents: Sequence[Any],
+    contents: str | Sequence[Any],
     schema: dict[str, Any],
     thinking_level: str = "LOW",
     client: Any | None = None,
@@ -113,7 +132,7 @@ def _text(t: str) -> str:
 
 def generate_text(
     model: str,
-    contents: Sequence[Any],
+    contents: str | Sequence[Any],
     thinking_level: str = "LOW",
     client: Any | None = None,
 ) -> tuple[str, str]:

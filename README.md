@@ -129,7 +129,11 @@ python -m godshot reshoot CLIP --orig scene.json --edited edited.json -o out/res
   --mode reproject --continuity auto --check 1 --look-match
 ```
 
-When a model is rate limited (HTTP 429), JSON calls move on to the models in `GODSHOT_MODEL_FALLBACKS` and log which one answered.
+When a model is rate limited (HTTP 429), every model call (extraction, text edits, novel-view analysis, acting beats, correction, prompt polish, checks) moves on to the models in `GODSHOT_MODEL_FALLBACKS` and logs which one answered.
+
+In the web editor, a re-shoot with no `GEMINI_API_KEY` (Vertex only) uses the continuity sheet, one check-and-retry and look transfer, and the finished message shows the continuity score. With the key it keeps the Decisions API conformance score.
+
+The editor map is an overhead plan (x, y, yaw), so camera height and tilt are not editable: low and high angles can only come from a text edit.
 
 ### Optional: run the models on Vertex AI
 
