@@ -369,6 +369,8 @@ def check_take(
     k: int = 6,
     model: str | None = None,
     extra_items: Sequence[str] = (),
+    n_orig: int = 5,
+    size: int = 1024,
 ) -> dict[str, Any] | None:
     """Score a take (use the UNLABELLED raw video) against `sheet.must_keep` plus `extra_items` (e.g.
     `camera_items`, so a take that ignores the requested angle fails). Returns
@@ -384,8 +386,9 @@ def check_take(
         return None
     model = model or load_config().MODEL_CHEAP
     work_dir = Path(work_dir)
-    orig = [_jpeg(p, 768) for p in _frames(Path(orig_clip), 3, work_dir / "orig_frames")]
-    new = [_jpeg(p, 768) for p in _frames(Path(take), k, work_dir / "take_frames")]
+    # Faces need detail: enough original frames to see each person, at a size where a nose shape shows.
+    orig = [_jpeg(p, size) for p in _frames(Path(orig_clip), n_orig, work_dir / "orig_frames")]
+    new = [_jpeg(p, size) for p in _frames(Path(take), k, work_dir / "take_frames")]
     prompt = CHECK_PROMPT.format(
         n_orig=len(orig), n_take=len(new), items="\n".join(f"- {m}" for m in statements)
     )
@@ -400,7 +403,7 @@ def check_take(
         return data
 
     try:
-        key = [ingest.sha256_file(Path(take)), *orig, model, prompt, "take-check.v1"]
+        key = [ingest.sha256_file(Path(take)), *orig, model, prompt, "take-check.v2"]
         res = TakeCheck.model_validate(cached(key, call, kind="continuity_check"))
     except Exception as e:
         log.warning("continuity check failed for %s (%s: %s)", Path(take).name, type(e).__name__, e)

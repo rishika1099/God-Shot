@@ -53,6 +53,18 @@ class OmniError(RuntimeError):
     """Omni generation failed, timed out, or returned no video."""
 
 
+class OmniBusy(OmniError):
+    """Omni is rate limited (429 / too_many_requests / RESOURCE_EXHAUSTED); worth waiting and retrying."""
+
+
+OMNI_BUSY_WAITS_S = (30.0, 60.0, 120.0)
+
+
+def _is_busy(text: str) -> bool:
+    t = text.lower()
+    return "too_many_requests" in t or "resource_exhausted" in t or "429" in t or "resource exhausted" in t
+
+
 # --------------------------------------------------------------------------- Omni core
 
 
@@ -73,7 +85,8 @@ def _wait(client: Any, interaction: Any, timeout_s: float, poll_s: float) -> Any
                 f"{getattr(e, 'code', '?')}: {getattr(e, 'message', e)}"
                 for e in getattr(interaction, "errors", None) or []
             ]
-            raise OmniError(f"Omni interaction {interaction.id} ended with status={status}: {errors}")
+            err = OmniBusy if _is_busy(" ".join(errors)) else OmniError
+            raise err(f"Omni interaction {interaction.id} ended with status={status}: {errors}")
         if time.monotonic() > deadline:
             raise OmniError(f"Omni interaction {interaction.id} not done after {timeout_s:.0f} s ({status})")
         time.sleep(poll_s)
@@ -169,9 +182,20 @@ def generate_video(
     key: list[bytes | str] = [*refs, load_config().MODEL_RESHOOT, prompt, json.dumps(params, sort_keys=True)]
     if guide is not None or task:  # keep old cache keys valid for plain image→video calls
         key += [guide or b"", task or ""]
-    video = cached(
-        key, lambda: _omni_call(refs, prompt, params, timeout_s, poll_s, guide=guide, task=task), kind="omni"
-    )
+
+    def call() -> bytes:
+        for wait in (*OMNI_BUSY_WAITS_S, None):
+            try:
+                return _omni_call(refs, prompt, params, timeout_s, poll_s, guide=guide, task=task)
+            except Exception as e:
+                busy = isinstance(e, OmniBusy) or (not isinstance(e, OmniError) and _is_busy(str(e)))
+                if not busy or wait is None:
+                    raise
+                log.warning("Omni is rate limited (429); waiting %.0f s and trying again", wait)
+                time.sleep(wait)
+        raise AssertionError("unreachable")
+
+    video = cached(key, call, kind="omni")
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(video)

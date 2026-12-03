@@ -218,7 +218,7 @@ def test_check_take_scores_items(
     sheet = cont.ContinuitySheet.model_validate(SHEET)
     res = cont.check_take(clip, clip, sheet, tmp_path / "chk", k=4)
     assert res["score"] == 0.5 and res["kept"] == 1 and res["fix"] == "Fill the air with steam."
-    assert seen["n_images"] == 3 + 4  # original frames + take frames
+    assert seen["n_images"] == 5 + 4  # original frames + take frames
     assert (tmp_path / "chk" / "continuity_check.json").exists()
     assert cont.check_take(clip, clip, cont.ContinuitySheet(), tmp_path / "c2") is None  # nothing to check
 
@@ -475,3 +475,27 @@ def test_guide_real_footage_and_warning(tmp_path: Path) -> None:
     assert reproject.guide_real_footage(g) == 0.04
     assert "only 4% of the guide" in reshoot.invented_warning(0.04)
     assert reshoot.invented_warning(0.6) == "" and reshoot.invented_warning(None) == ""
+
+
+def test_omni_waits_and_retries_when_rate_limited(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = []
+
+    def fake_call(*a, **kw):
+        calls.append(1)
+        if len(calls) < 3:
+            raise reshoot.OmniBusy("ended with status=failed: ['too_many_requests: Resource exhausted']")
+        return b"video"
+
+    monkeypatch.setattr(reshoot, "_omni_call", fake_call)
+    monkeypatch.setattr(reshoot.time, "sleep", lambda s: None)
+    out = reshoot.generate_video([b"x"], "p", tmp_path / "v.mp4")
+    assert out.read_bytes() == b"video" and len(calls) == 3
+
+    def other(*a, **kw):
+        raise reshoot.OmniError("prohibited_content")
+
+    monkeypatch.setattr(reshoot, "_omni_call", other)
+    with pytest.raises(reshoot.OmniError, match="prohibited"):
+        reshoot.generate_video([b"y"], "p2", tmp_path / "w.mp4")
