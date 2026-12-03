@@ -280,6 +280,10 @@ with the same face shape, nose, eyes, proportions, age and how worn or clean the
 similar clothes is NOT kept. Also judge the image style (softness, glow, grain, how stylised) against the
 original frames.
 
+Statements starting "Camera angle:" describe the NEW view and win over the others: if one says something is
+NOT in the shot, it must be absent, and any other statement about that thing (e.g. a door behind the people)
+counts as kept when it is absent.
+
 For each statement below, say whether it is true in the NEW take across its frames (kept), and in a few
 words what you see instead if not (seen):
 {items}
