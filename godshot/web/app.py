@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -30,20 +31,22 @@ from godshot.cache import CacheMiss, is_offline
 from godshot.config import load_config
 from godshot.edit import EditError, apply_edit, text_edit
 from godshot.schema import SceneV1
+from godshot.web import gate
 
 log = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).resolve().parent / "static"
-OUT_DIR = REPO_ROOT / "out"
+OUT_DIR = Path(os.environ.get("GODSHOT_OUT_DIR") or REPO_ROOT / "out")  # hosted: a mounted bucket
 EXTRA_RUN_DIRS = [REPO_ROOT / "eval" / "runs" / "full"]
 FRAMES_DIR = REPO_ROOT / "frames"
-UPLOAD_DIR = REPO_ROOT / "clips" / "uploads"
+UPLOAD_DIR = Path(os.environ.get("GODSHOT_UPLOAD_DIR") or REPO_ROOT / "clips" / "uploads")
 CLIP_DIRS = [REPO_ROOT / "clips", REPO_ROOT / "eval" / "clips", UPLOAD_DIR]
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-.]+$")
 
 app = FastAPI(title="God-Shot")
+gate.install(app)
 JOBS: dict[str, dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
 
