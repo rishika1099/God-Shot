@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv
+.git
+.cache
+.ruff_cache
+out
+frames
+clips
+eval/runs
+eval/camerabench/videos
+**/__pycache__
+*.mp4
+*.mov
