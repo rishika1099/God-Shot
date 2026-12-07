@@ -4,6 +4,8 @@
 
 Built at the Gemini 4 NYC Hackathon (Cerebral Valley × Google DeepMind), Nov 21, 2026. Track: **Element 119**.
 
+**Try it:** [godshot-web-89539631284.us-central1.run.app](https://godshot-web-89539631284.us-central1.run.app) (hosted editor with 19 sample shots; re-shoots run on our Google Cloud credits, so please go easy).
+
 ## What it does
 
 1. **Upload a single shot** (5–15 s, no cuts).
