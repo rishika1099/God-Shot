@@ -288,3 +288,28 @@ def test_detect_cuts_finds_hard_cut(tmp_path: Path):
 @needs_ffmpeg
 def test_detect_cuts_none_in_continuous_shot(tmp_path: Path):
     assert extract.detect_cuts(_synth(tmp_path / "cont.mp4", "testsrc2=s=320x240:d=2:r=24")) == []
+
+
+def test_generate_falls_back_when_rate_limited(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from godshot import config, extract
+
+    tried = []
+
+    class Busy(Exception):
+        code = 429
+
+    def gen(model, contents, config):
+        tried.append(model)
+        if model == "argon":
+            raise Busy("429 RESOURCE_EXHAUSTED")
+        return SimpleNamespace(text="{}", usage_metadata=None)
+
+    monkeypatch.setenv("GODSHOT_MODEL_FALLBACKS", "flash")
+    config.load_config.cache_clear()
+    fake = SimpleNamespace(models=SimpleNamespace(generate_content=gen))
+    monkeypatch.setattr(config, "get_model_client", lambda: fake)
+    out = extract._generate("argon", ["x"])
+    assert tried == ["argon", "flash"] and out["model_used"] == "flash" and out["text"] == "{}"
+    config.load_config.cache_clear()

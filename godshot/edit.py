@@ -20,7 +20,6 @@ ops (small JSON), then applies them with `apply_edit`. Cached; offline → Cache
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 from typing import Any, Literal
@@ -283,19 +282,11 @@ def plan_text_edit(scene: SceneV1, instruction: str, client: Any | None = None) 
     prompt = TEXT_EDIT_PROMPT.format(brief=_scene_brief(scene), instruction=instruction.strip())
 
     def call() -> dict[str, Any]:
-        from google.genai import types
+        from godshot import llm
 
         cl = client or get_model_client()
-        resp = cl.models.generate_content(
-            model=cfg.MODEL_CHEAP,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=_TextEditPlan.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
-        )
-        return json.loads(resp.text or "{}")
+        data, _ = llm.generate_json(cfg.MODEL_CHEAP, prompt, _TextEditPlan.model_json_schema(), client=cl)
+        return data
 
     raw = cached([cfg.MODEL_CHEAP, prompt, "text_edit.v1"], call, kind="text_edit")
     return _TextEditPlan.model_validate(raw)

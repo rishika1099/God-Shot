@@ -931,6 +931,7 @@ def render_reprojected_guide(
 
     hfov_o = scene_orig.camera.hfov_deg
     hfov_e = scene_edited.camera.hfov_deg
+    real: list[float] = []  # per frame: share of guide pixels that are real reprojected footage
     try:
         for t in sample_times:
             sidx = int(np.clip(round((t - t0) * dec_fps), 0, len(src_frames) - 1))
@@ -956,9 +957,11 @@ def render_reprojected_guide(
                 fg_xyz, fg_rgb = _unproject_pixels(src_fr, src_zm, cam_o, hfov_o, clean)
                 _splat_points(fg_xyz, fg_rgb, cam_e, hfov_e, canvas, zbuf, radius=2)
                 canvas = _fill_small_holes(canvas, zbuf < 1e5)
+                real.append(float((zbuf < 1e5).mean()))
                 proc.stdin.write(canvas.tobytes())
             else:
                 # Large / 180-deg reverse angle: razor-clean 3D pose + hinged prop + parallax room!
+                real.append(0.0)
                 proc.stdin.write(base_img.tobytes())
     finally:
         proc.stdin.close()
@@ -978,7 +981,26 @@ def render_reprojected_guide(
         if res.returncode != 0 or not out.exists():
             shutil.copyfile(raw_vid, out)
         raw_vid.unlink(missing_ok=True)
+    stats = {"real_footage": round(float(np.mean(real)) if real else 0.0, 3), "frames": len(real)}
+    _stats_path(out).write_text(json.dumps(stats) + "\n", encoding="utf-8")
     return out
+
+
+def _stats_path(guide: Path) -> Path:
+    return Path(guide).with_suffix(".stats.json")
+
+
+def guide_real_footage(guide: Path | None) -> float | None:
+    """Share of a reprojected guide's pixels that are the original's own footage (0 to 1), averaged over
+    frames; None if unknown (not a reprojected guide). Near 0 means the new angle sees what the original
+    camera never did, so the generator has to invent the people and the set."""
+    if guide is None:
+        return None
+    p = _stats_path(Path(guide))
+    try:
+        return float(json.loads(p.read_text(encoding="utf-8"))["real_footage"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 # --------------------------------------------------------------------------- novel-view scene analysis
@@ -1051,17 +1073,14 @@ def analyze_novel_view(
     prompt = NOVEL_VIEW_PROMPT.format(labels=", ".join(labels))
 
     def call() -> str:
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[
-                types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        from godshot import llm
+
+        text, _ = llm.generate_text(
+            model,
+            [types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"), prompt],
+            client=get_model_client(),
         )
-        return (resp.text or "").strip()
+        return text
 
     try:
         text = cached(

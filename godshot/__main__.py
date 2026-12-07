@@ -206,13 +206,40 @@ def reshoot(
     appearance: str = typer.Option(
         "", "--appearance", help='Your own appearance text, e.g. "hood up, scarf over nose and mouth".'
     ),
+    continuity: str = typer.Option(
+        "", "--continuity", help='"auto" (from the clip) or a continuity sheet JSON (see `continuity`).'
+    ),
+    look_match: bool = typer.Option(
+        False, "--look-match", help="Match the take's haze, colour and grain to the original."
+    ),
+    check: int = typer.Option(
+        -1, "--check",
+        help="Check takes against the continuity sheet, retry up to N times (no Decisions API)."
+    ),
 ) -> None:
     """Edited map → AI-generated re-shoot + conformance score (S12); --direct adds S14 agents."""
     from pathlib import Path
 
-    from godshot.reshoot import reshoot_best
+    from godshot.reshoot import reshoot_best, reshoot_checked
     from godshot.schema import SceneV1
 
+    if check >= 0:
+        r = reshoot_checked(
+            Path(clip), SceneV1.load(orig), SceneV1.load(edited), Path(o),
+            continuity=continuity or "auto", retries=check,
+            mode=mode, resolution=resolution, duration=duration,
+            **({"backend": backend} if backend else {}),
+            identity_refs=[Path(p) for p in identity_ref or []], appearance=appearance, look_match=look_match,
+        )  # fmt: skip
+        typer.echo(f"{r['label']}: {r['video']}")
+        for t in r["takes"]:
+            c = t["check"]
+            sc = "not checked" if c is None else f"{c['score']:.2f} ({c['kept']}/{c['n']})"
+            typer.echo(f"take {t['take']}: continuity {sc}")
+        typer.echo(f"best take {r['best_take']}; sheet: {r['continuity']}")
+        if r.get("warning"):
+            typer.echo(f"warning: {r['warning']}")
+        return
     r = reshoot_best(
         Path(clip), SceneV1.load(orig), SceneV1.load(edited), Path(o), n=n,
         mode=mode, resolution=resolution, duration=duration,
@@ -220,7 +247,7 @@ def reshoot(
         request=request, critic_rounds=critic,
         **({"backend": backend} if backend else {}),
         identity_refs=[Path(p) for p in identity_ref or []], lock_appearance=lock_appearance,
-        appearance=appearance,
+        appearance=appearance, continuity=continuity or None, look_match=look_match,
     )  # fmt: skip
     typer.echo(f"{r['label']}: {r['video']}")
     score = f"{r['score']:.2f} ({r['hits']}/{r['usable']})"
@@ -253,6 +280,33 @@ def conformance(
         f"{k} {v['hits']}/{v['usable']}" for k, v in sorted(r["by_template"].items()) if v["usable"]
     )
     typer.echo(f"conformance: {r['score']:.2f} ({r['hits']}/{r['usable']} usable of {r['n_checks']}) | {by}")
+
+
+
+@app.command("continuity")
+def continuity_cmd(
+    clip: str,
+    orig: str = typer.Option(..., "--orig", help="Original scene JSON (names the people)."),
+    o: str = typer.Option(..., "-o", help="Where to write the sheet JSON."),
+    identity_ref: list[str] | None = typer.Option(  # noqa: B008 (typer list option)
+        None, "--identity-ref", help="Sharp still of a person (repeatable), for the face and hair."
+    ),
+) -> None:
+    """Write the continuity sheet for a clip (people, atmosphere, light, must-keep list).
+
+    Edit it, then pass it to `reshoot --continuity`."""
+    from pathlib import Path
+
+    from godshot.continuity import extract_sheet
+    from godshot.schema import SceneV1
+
+    sheet = extract_sheet(Path(clip), SceneV1.load(orig), [Path(p) for p in identity_ref or []])
+    if sheet is None:
+        typer.echo("could not make a continuity sheet (see the warning above)", err=True)
+        raise typer.Exit(1)
+    path = sheet.save(Path(o))
+    n_people, n_keep = len(sheet.people), len(sheet.must_keep)
+    typer.echo(f"continuity sheet: {path} ({n_people} people, {n_keep} must-keep items)")
 
 
 def main() -> None:

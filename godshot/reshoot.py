@@ -53,6 +53,18 @@ class OmniError(RuntimeError):
     """Omni generation failed, timed out, or returned no video."""
 
 
+class OmniBusy(OmniError):
+    """Omni is rate limited (429 / too_many_requests / RESOURCE_EXHAUSTED); worth waiting and retrying."""
+
+
+OMNI_BUSY_WAITS_S = (30.0, 60.0, 120.0)
+
+
+def _is_busy(text: str) -> bool:
+    t = text.lower()
+    return "too_many_requests" in t or "resource_exhausted" in t or "429" in t or "resource exhausted" in t
+
+
 # --------------------------------------------------------------------------- Omni core
 
 
@@ -73,7 +85,8 @@ def _wait(client: Any, interaction: Any, timeout_s: float, poll_s: float) -> Any
                 f"{getattr(e, 'code', '?')}: {getattr(e, 'message', e)}"
                 for e in getattr(interaction, "errors", None) or []
             ]
-            raise OmniError(f"Omni interaction {interaction.id} ended with status={status}: {errors}")
+            err = OmniBusy if _is_busy(" ".join(errors)) else OmniError
+            raise err(f"Omni interaction {interaction.id} ended with status={status}: {errors}")
         if time.monotonic() > deadline:
             raise OmniError(f"Omni interaction {interaction.id} not done after {timeout_s:.0f} s ({status})")
         time.sleep(poll_s)
@@ -169,9 +182,20 @@ def generate_video(
     key: list[bytes | str] = [*refs, load_config().MODEL_RESHOOT, prompt, json.dumps(params, sort_keys=True)]
     if guide is not None or task:  # keep old cache keys valid for plain image→video calls
         key += [guide or b"", task or ""]
-    video = cached(
-        key, lambda: _omni_call(refs, prompt, params, timeout_s, poll_s, guide=guide, task=task), kind="omni"
-    )
+
+    def call() -> bytes:
+        for wait in (*OMNI_BUSY_WAITS_S, None):
+            try:
+                return _omni_call(refs, prompt, params, timeout_s, poll_s, guide=guide, task=task)
+            except Exception as e:
+                busy = isinstance(e, OmniBusy) or (not isinstance(e, OmniError) and _is_busy(str(e)))
+                if not busy or wait is None:
+                    raise
+                log.warning("Omni is rate limited (429); waiting %.0f s and trying again", wait)
+                time.sleep(wait)
+        raise AssertionError("unreachable")
+
+    video = cached(key, call, kind="omni")
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(video)
@@ -917,14 +941,13 @@ def _polish(text: str) -> str:
     prompt = f"{rules}\n\nSHOT DESCRIPTION:\n{text}"
 
     def call() -> str:
-        from google.genai import types
+        from godshot import llm
 
-        resp = get_model_client().models.generate_content(
-            model=cfg.MODEL_CHEAP,
-            contents=prompt,
-            config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level="LOW")),
-        )
-        return (resp.text or "").strip() or text
+        try:
+            out, _ = llm.generate_text(cfg.MODEL_CHEAP, [prompt], client=get_model_client())
+        except llm.AllModelsBusy:
+            return text
+        return out or text
 
     return cached([cfg.MODEL_CHEAP, prompt], call, kind="shot_description")
 
@@ -1054,9 +1077,7 @@ def performance_beats(
 ) -> list[dict[str, Any]]:
     """Timestamped action beats of the ORIGINAL clip (cached Gemini video call), so a re-shoot keeps the
     performance and only the camera changes. Returns [] (with a warning) if the call fails."""
-    from google.genai import types
-
-    from godshot import ingest
+    from godshot import ingest, llm
 
     cfg = load_config()
     model = model or cfg.MODEL_CHEAP
@@ -1070,16 +1091,11 @@ def performance_beats(
 
     def call() -> dict[str, Any]:
         uri = ingest.upload(clip)
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[ingest.video_part(uri, max(cfg.FPS, 4)), prompt],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=_Beats.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        data, _ = llm.generate_json(
+            model, [ingest.video_part(uri, max(cfg.FPS, 4)), prompt], _Beats.model_json_schema(),
+            client=get_model_client(),
         )
-        return json.loads(resp.text or "{}")
+        return data
 
     try:
         data = cached([ingest.sha256_file(clip), model, prompt, "beats.v2"], call, kind="performance")
@@ -1145,7 +1161,7 @@ def appearance_notes(
     close-up stills. Returns prompt text ("" if it fails, with a warning; it never blocks a re-shoot)."""
     from google.genai import types
 
-    from godshot import ingest
+    from godshot import ingest, llm
 
     cfg = load_config()
     model = model or cfg.MODEL_CHEAP
@@ -1158,16 +1174,10 @@ def appearance_notes(
         uri = ingest.upload(clip)
         contents: list[Any] = [ingest.video_part(uri, max(cfg.FPS, 4))]
         contents += [types.Part.from_bytes(data=s, mime_type="image/jpeg") for s in stills]
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[*contents, prompt],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=_Looks.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        data, _ = llm.generate_json(
+            model, [*contents, prompt], _Looks.model_json_schema(), client=get_model_client()
         )
-        return json.loads(resp.text or "{}")
+        return data
 
     try:
         key = [ingest.sha256_file(clip), *stills, model, prompt, "looks.v2"]
@@ -1350,6 +1360,8 @@ def reshoot(
     identity_refs: Sequence[Path] = (),
     lock_appearance: bool = False,
     appearance: str = "",
+    continuity: Any = None,
+    look_match: bool = False,
 ) -> Path:
     """Edited map → new AI-generated shot that follows it. Returns the LABELLED mp4 at `out`.
 
@@ -1366,6 +1378,10 @@ def reshoot(
     adds an APPEARANCE section (`appearance_notes`) saying how each person looks and wears their outfit.
     `appearance`: your own APPEARANCE text (e.g. "hood up, scarf over nose and mouth"); it replaces the
     generated notes, so nothing that matters can be left out or guessed wrong.
+    `continuity`: a `continuity.ContinuitySheet`, a path to one (JSON), or "auto" to extract it from the clip.
+    Its people, atmosphere, light, palette and must-keep list go into the prompt (hand-written `appearance`
+    still replaces its people). `look_match=True` moves the take's haze, grade and grain toward the original
+    (`lookmatch.match_look`) before the label is burned in.
     `direction` = (SceneBrief, Direction) from S14 `direct.prepare`: the geometric prompt is kept verbatim and
     the director's performance notes + must-keep list are appended (S14, Akash; opt-in).
     Artifacts go to `<out stem>_work/` (refs, blockout.mp4, raw.mp4 = unlabelled, reshoot.json).
@@ -1403,13 +1419,28 @@ def reshoot(
         ident_dir = work / "refs" / "identity"
         ident_dir.mkdir(parents=True, exist_ok=True)
         ident = []
-        for i, r in enumerate(list(identity_refs)[:MAX_REFS - 1]):  # keep ≥ 1 frame of the shot itself
+        keep = min(2, len(refs))  # keep up to 2 full frames of the shot itself (they carry its look)
+        for i, r in enumerate(list(identity_refs)[: MAX_REFS - keep]):
             dst = ident_dir / f"identity_{i}.jpg"
             dst.write_bytes(_jpeg(Path(r)))
             ident.append(dst)
         refs = [*ident, *refs][:MAX_REFS]
     ref_bytes = [r.read_bytes() for r in refs]
-    if appearance.strip():
+    sheet = _load_sheet(continuity, Path(clip), scene_orig, identity_refs)
+    if sheet is not None:
+        from godshot import continuity as cont
+
+        looks = cont.sheet_prompt(
+            sheet, time_scale=time_scale, people_text=appearance, identity_refs=bool(identity_refs)
+        )
+        angle = [c.removeprefix("Camera angle: ") for c in cont.camera_items(scene_orig, scene_edited)]
+        if angle:
+            looks += (
+                "\nTHE NEW CAMERA ANGLE (this overrides anything above about what is behind or around the "
+                "people; the setting notes describe the ORIGINAL view):\n"
+                + "\n".join(f"- {c}" for c in angle)
+            )
+    elif appearance.strip():
         face_note = "; the first reference images are close-ups for the FACE and HAIR only"
         looks = (
             "APPEARANCE (keep EXACTLY the same in every frame and from every angle"
@@ -1429,6 +1460,8 @@ def reshoot(
     suffix = f"\n(Alternative take {take + 1}.)" if take else ""
     raw = work / "raw.mp4"
     effective_mode = mode
+    nv_brief = ""
+    guide: Path | None = None
     if mode == "reproject":
         from godshot import reproject
 
@@ -1486,7 +1519,17 @@ def reshoot(
         )  # fmt: skip
         prompt = _directed(base, direction) + fix_line + suffix
         generate_video(ref_bytes, prompt, raw, duration=f"{round(out_len):d}s", resolution=resolution)
-    out = burn_label(raw, Path(out))
+    look_stats = None
+    labelled_src = raw
+    if look_match:
+        from godshot import lookmatch
+
+        try:
+            look_stats = lookmatch.match_look(Path(clip), raw, work / "look_matched.mp4", seed=take)
+            labelled_src = work / "look_matched.mp4"
+        except Exception as e:  # never lose a paid take to the post pass
+            log.warning("look transfer failed (%s: %s); keeping the raw take", type(e).__name__, e)
+    out = burn_label(labelled_src, Path(out))
     meta = {
         "label": AI_LABEL,
         "backend": backend,
@@ -1502,6 +1545,11 @@ def reshoot(
         "beats": beats,
         "appearance": looks,
         "identity_refs": [str(r) for r in identity_refs],
+        "continuity": sheet.model_dump() if sheet is not None else None,
+        "look_match": look_stats,
+        "guide": str(guide) if guide is not None else None,
+        "guide_real_footage": _guide_real(guide),
+        "novel_view_brief": nv_brief,
         "prompt": prompt,
         "refs": [str(r) for r in refs],
         "raw": str(raw),
@@ -1509,6 +1557,25 @@ def reshoot(
     }
     (work / "reshoot.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return out
+
+
+def _load_sheet(
+    continuity: Any,
+    clip: Path,
+    scene_orig: SceneV1,
+    identity_refs: Sequence[Path],
+    shot_closeups: Sequence[Path] = (),
+) -> Any:
+    """`continuity` argument → ContinuitySheet or None. "auto" extracts (cached); a str/Path loads JSON."""
+    if continuity is None or continuity == "":
+        return None
+    from godshot import continuity as cont
+
+    if isinstance(continuity, cont.ContinuitySheet):
+        return continuity
+    if str(continuity) == "auto":
+        return cont.extract_sheet(clip, scene_orig, identity_refs, shot_closeups=shot_closeups)
+    return cont.ContinuitySheet.load(Path(continuity))
 
 
 def _generate_guided(
@@ -1736,6 +1803,7 @@ def reshoot_best(
         "takes": [{k: v for k, v in r.items() if k not in hidden} for r in takes],
         "checks": best["conformance"]["checks"],
     }
+    summary["guide_real_footage"], summary["warning"] = _take_warning(best["video"])
     if "action_score" in best:
         summary |= {
             "action_score": best["action_score"],
@@ -1753,6 +1821,136 @@ def reshoot_best(
         json.dumps(summary, indent=2, default=str) + "\n", encoding="utf-8"
     )
     return summary
+
+
+def reshoot_checked(
+    clip: Path,
+    scene_orig: SceneV1,
+    scene_edited: SceneV1,
+    out_dir: Path,
+    continuity: Any = "auto",
+    retries: int = 1,
+    threshold: float = 1.0,
+    auto_faces: bool = True,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Re-shoot, check the take against the continuity sheet's must-keep list (plus the new camera angle,
+    from `continuity.camera_items`), and retry with fix lines while
+    it scores under `threshold` (default: any failed item; at most `retries` extra takes). Keeps the best.
+    The fix lines are the checker's own, or, if it gave none, the failed items restated as instructions.
+
+    Needs no Decisions API, so it works with Vertex alone. The sheet is saved to out_dir/continuity.json
+    (edit it and pass the path to re-run). In reproject or blockout mode the guide video from the first take
+    is reused. With `auto_faces` (and no hand-given identity_refs) a close-up of each person's face is cut
+    from the original (`continuity.face_refs`) and used as identity references and in the check.
+    Writes out_dir/reshoot_checked.mp4 (labelled) + reshoot_checked.json.
+    """
+    from godshot import continuity as cont
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Close-ups of each person from this shot: the generator keeps faces far better with them, the sheet reads
+    # the real clothes from them, and the check needs them to tell a lookalike from the same character.
+    # Hand-given identity stills win.
+    given = list(kwargs.get("identity_refs") or ())
+    faces = given
+    if not given and continuity not in (None, "") and auto_faces:
+        faces = cont.face_refs(Path(clip), scene_orig, out_dir / "faces")
+    sheet = _load_sheet(continuity, Path(clip), scene_orig, given, shot_closeups=[] if given else faces)
+    if sheet is not None:
+        sheet.save(out_dir / "continuity.json")
+    if faces and not given and sheet is not None:
+        kwargs["identity_refs"] = faces
+    kwargs.pop("action_fix", None)
+    cam_items = cont.camera_items(scene_orig, scene_edited)
+    takes: list[dict[str, Any]] = []
+    fix = ""
+    for k in range(max(0, retries) + 1):
+        path = reshoot(
+            clip, scene_orig, scene_edited, out_dir / f"take_{k + 1}.mp4",
+            take=k, continuity=sheet, action_fix=fix, **kwargs,
+        )  # fmt: skip
+        work = work_dir_for(path)
+        meta = json.loads((work / "reshoot.json").read_text(encoding="utf-8"))
+        reuse = meta.get("mode") == "reproject" and meta.get("guide") and "guide_override" not in kwargs
+        if k == 0 and reuse:
+            kwargs["guide_override"] = Path(meta["guide"])  # the 3D guide is the slow part: render it once
+            kwargs.setdefault("novel_view_brief", meta.get("novel_view_brief", ""))
+        unlabelled = work / "look_matched.mp4" if meta.get("look_match") else work / "raw.mp4"
+        chk = (
+            cont.check_take(
+                Path(clip), unlabelled, sheet, work / "continuity", extra_items=cam_items, faces=faces
+            )
+            if sheet
+            else None
+        )
+        takes.append({"take": k + 1, "video": str(path), "fix_used": fix,
+                      "score": chk["score"] if chk else None, "check": chk})  # fmt: skip
+        if chk is None or chk["score"] >= threshold:
+            break
+        fix = chk["fix"] or _fix_from_items(chk["items"])
+        if not fix:
+            break
+        log.info("continuity %.2f < %.2f on take %d; retrying with: %s", chk["score"], threshold, k + 1, fix)
+    best = max(takes, key=lambda r: (r["score"] is not None, r["score"] or 0.0, -r["take"]))
+    final = out_dir / "reshoot_checked.mp4"
+    shutil.copyfile(best["video"], final)
+    summary = {
+        "label": AI_LABEL,
+        "video": str(final),
+        "best_take": best["take"],
+        "score": best["score"],
+        "threshold": threshold,
+        "continuity": str(out_dir / "continuity.json") if sheet is not None else None,
+        "takes": takes,
+        "faces": [str(f) for f in faces],
+    }
+    summary["guide_real_footage"], summary["warning"] = _take_warning(best["video"])
+    if summary["warning"]:
+        log.warning(summary["warning"])
+    (out_dir / "reshoot_checked.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+INVENTED_BELOW = 0.25
+
+
+def _guide_real(guide: Path | None) -> float | None:
+    if guide is None:
+        return None
+    from godshot import reproject as rp  # optional 3D module; its stats reader needs no heavy deps
+
+    return rp.guide_real_footage(guide)
+
+
+def invented_warning(real_footage: float | None) -> str:
+    """Plain warning when little of the guide is the original's footage, else ""."""
+    if real_footage is None or real_footage >= INVENTED_BELOW:
+        return ""
+    return (
+        f"Most of this shot is invented: only {round(real_footage * 100)}% of the guide comes from the "
+        "original footage, because the new angle sees what the original camera never did. Expect faces, "
+        "clothes and the set to drift from the film; a smaller camera move keeps more of it."
+    )
+
+
+def _take_warning(video: str | Path) -> tuple[float | None, str]:
+    try:
+        meta = json.loads((work_dir_for(Path(video)) / "reshoot.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, ""
+    real = meta.get("guide_real_footage")
+    return real, invented_warning(real)
+
+
+def _fix_from_items(items: Sequence[dict[str, Any]]) -> str:
+    """Failed must-keep items → one instruction line for the next take."""
+    failed = [i["item"].strip().rstrip(".") for i in items if not i.get("kept") and i.get("item", "").strip()]
+    if not failed:
+        return ""
+    return "The last take got these wrong. Make each one true from the first frame to the last: " + "; ".join(
+        failed
+    ) + "."
 
 
 def conformance(
@@ -1991,19 +2189,15 @@ def compare_action_frames(
     prompt = ACTION_COMPARE_PROMPT.format(labels=", ".join(labels))
 
     def call() -> dict[str, Any]:
-        resp = get_model_client().models.generate_content(
-            model=model,
-            contents=[
-                types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_json_schema=ActionComparison.model_json_schema(),
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-            ),
+        from godshot import llm
+
+        data, _ = llm.generate_json(
+            model,
+            [types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"), prompt],
+            ActionComparison.model_json_schema(),
+            client=get_model_client(),
         )
-        return json.loads(resp.text or "{}")
+        return data
 
     try:
         data = cached(
