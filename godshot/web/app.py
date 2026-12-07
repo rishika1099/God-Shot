@@ -381,16 +381,21 @@ def reshoot_route(clip_id: str, body: EditBody) -> dict[str, Any]:
 
 
 def _start_job(kind: str, clip_id: str, work: Any) -> str:
-    job_id = uuid.uuid4().hex[:12]
-    job: dict[str, Any] = {
-        "id": job_id,
-        "kind": kind,
-        "clip_id": clip_id,
-        "status": "running",
-        "stage": "queued",
-        "started": time.time(),
-    }
+    """Start `work` in a thread. A second request for the same kind and clip while one runs (a double
+    click) joins the running job instead of starting another one in the same folder."""
     with _JOBS_LOCK:
+        for j in JOBS.values():
+            if j["kind"] == kind and j["clip_id"] == clip_id and j["status"] == "running":
+                return j["id"]
+        job_id = uuid.uuid4().hex[:12]
+        job: dict[str, Any] = {
+            "id": job_id,
+            "kind": kind,
+            "clip_id": clip_id,
+            "status": "running",
+            "stage": "queued",
+            "started": time.time(),
+        }
         JOBS[job_id] = job
 
     def runner() -> None:
