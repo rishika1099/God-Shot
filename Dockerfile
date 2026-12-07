@@ -2,7 +2,8 @@
 # Runs, uploads and the model cache live on a GCS bucket mounted at /data (see scripts/deploy_web.sh).
 FROM python:3.12-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libgl1 libglib2.0-0 \
+# libegl1/libgles2: MediaPipe pose needs EGL even on CPU (without it the 3D guide falls back to blockout).
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libgl1 libegl1 libgles2 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

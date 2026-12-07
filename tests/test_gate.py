@@ -29,3 +29,16 @@ def test_gate_blocks_and_lets_in(monkeypatch):
     )
     assert ok.status_code == 303 and ok.headers["location"] == "/"
     assert c.get("/api/status").status_code == 200
+
+
+def test_second_job_for_same_clip_joins_the_running_one():
+    import threading
+
+    from godshot.web import app as web
+
+    release = threading.Event()
+    first = web._start_job("reshoot", "clip_x", lambda job: release.wait(5))
+    second = web._start_job("reshoot", "clip_x", lambda job: None)
+    other = web._start_job("reshoot", "clip_y", lambda job: None)
+    assert second == first and other != first
+    release.set()
