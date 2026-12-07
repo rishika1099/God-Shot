@@ -14,8 +14,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from godshot import ingest
 from godshot.cache import cached
-from godshot.config import get_client, load_config
+from godshot.config import get_model_client, load_config
 from godshot.schema import (
     MAX_ACTORS,
     MAX_OBJECTS,
@@ -281,9 +282,14 @@ def _is_transient_error(err: Exception) -> bool:
 
 
 def _generate_with_retry(client: Any, *, model: str, contents: Any, config: Any) -> Any:
+    from godshot import llm
+
+    def once(m: str) -> Any:
+        return client.models.generate_content(model=m, contents=contents, config=config)
+
     for attempt in range(len(_RETRY_BACKOFFS_S) + 1):
         try:
-            return client.models.generate_content(model=model, contents=contents, config=config)
+            return llm.with_fallback(model, once)[0]  # 429: next model at once; other transients: back off
         except Exception as err:
             if attempt >= len(_RETRY_BACKOFFS_S) or not _is_transient_error(err):
                 raise
@@ -394,15 +400,10 @@ def correct(
     def _call() -> dict[str, Any]:
         from google.genai import types
 
-        client = get_client()
+        client = get_model_client()
         contents: list[Any] = []
         if video_uri:
-            contents.append(
-                types.Part(
-                    file_data=types.FileData(file_uri=video_uri, mime_type="video/mp4"),
-                    video_metadata=types.VideoMetadata(fps=use_fps),
-                )
-            )
+            contents.append(ingest.video_part(video_uri, use_fps))
         for label, blob in frame_blobs:
             contents.append(label)
             contents.append(types.Part.from_bytes(data=blob, mime_type="image/jpeg"))
