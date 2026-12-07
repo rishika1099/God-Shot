@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -30,20 +31,22 @@ from godshot.cache import CacheMiss, is_offline
 from godshot.config import load_config
 from godshot.edit import EditError, apply_edit, text_edit
 from godshot.schema import SceneV1
+from godshot.web import gate
 
 log = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).resolve().parent / "static"
-OUT_DIR = REPO_ROOT / "out"
+OUT_DIR = Path(os.environ.get("GODSHOT_OUT_DIR") or REPO_ROOT / "out")  # hosted: a mounted bucket
 EXTRA_RUN_DIRS = [REPO_ROOT / "eval" / "runs" / "full"]
 FRAMES_DIR = REPO_ROOT / "frames"
-UPLOAD_DIR = REPO_ROOT / "clips" / "uploads"
+UPLOAD_DIR = Path(os.environ.get("GODSHOT_UPLOAD_DIR") or REPO_ROOT / "clips" / "uploads")
 CLIP_DIRS = [REPO_ROOT / "clips", REPO_ROOT / "eval" / "clips", UPLOAD_DIR]
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-.]+$")
 
 app = FastAPI(title="God-Shot")
+gate.install(app)
 JOBS: dict[str, dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
 
@@ -329,27 +332,46 @@ def reshoot_route(clip_id: str, body: EditBody) -> dict[str, Any]:
             if use_reproj
             else f"generating 2 takes ({engine}) + frame-by-frame action verification"
         )
-        summary = reshoot.reshoot_best(
-            clip,
-            _base_scene(d),
-            edited,
-            d / "reshoot_takes",
-            n=2,
-            workers=2,
-            mode="reproject" if use_reproj else "blockout",
-            verify_actions=True,
-            action_retries=1,
-        )
+        mode = "reproject" if use_reproj else "blockout"
+        if not load_config().API_KEY:
+            # No Decisions API key (e.g. Vertex only): check takes against the continuity sheet instead.
+            job["stage"] = f"generating a take ({engine}) + continuity check (one retry if anything drifts)"
+            summary = reshoot.reshoot_checked(
+                clip, _base_scene(d), edited, d / "reshoot_takes", continuity="auto", retries=1,
+                mode=mode, look_match=True,
+            )  # fmt: skip
+            best = next(t for t in summary["takes"] if t["take"] == summary["best_take"])
+            chk = best["check"] or {}
+            score = {"score": summary["score"] or 0.0, "hits": chk.get("kept", 0), "usable": chk.get("n", 0),
+                     "best_take": summary["best_take"], "action_score": None, "combined": None,
+                     "kind": "continuity"}  # fmt: skip
+        else:
+            summary = reshoot.reshoot_best(
+                clip,
+                _base_scene(d),
+                edited,
+                d / "reshoot_takes",
+                n=2,
+                workers=2,
+                mode=mode,
+                verify_actions=True,
+                action_retries=1,
+                continuity="auto",
+                look_match=True,
+            )
+            score = {
+                "score": summary["score"],
+                "hits": summary["hits"],
+                "usable": summary["usable"],
+                "best_take": summary["best_take"],
+                "action_score": summary.get("action_score"),
+                "combined": summary.get("combined"),
+                "kind": "conformance",
+            }
+        score["warning"] = summary.get("warning", "")
         out = d / "reshoot.mp4"
         shutil.copyfile(summary["video"], out)
-        job["conformance"] = {
-            "score": summary["score"],
-            "hits": summary["hits"],
-            "usable": summary["usable"],
-            "best_take": summary["best_take"],
-            "action_score": summary.get("action_score"),
-            "combined": summary.get("combined"),
-        }
+        job["conformance"] = score
         job["reshoot_url"] = _url(out)
 
     return {"job_id": _start_job("reshoot", clip_id, work)}
