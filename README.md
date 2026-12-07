@@ -4,6 +4,8 @@
 
 Built at the Gemini 4 NYC Hackathon (Cerebral Valley x Google DeepMind), Nov 21, 2026. Track: **Element 119**.
 
+**Try it:** [godshot-web-89539631284.us-central1.run.app](https://godshot-web-89539631284.us-central1.run.app) (hosted editor with 19 sample shots, password protected; ask the team for the password).
+
 ## What it does
 
 1. **Upload one continuous shot.** God-Shot is designed for 5 to 15 second clips with no cuts.
@@ -344,6 +346,15 @@ python -m godshot conformance path/to/video.mp4 --edited out/shot/scene_edit_1.j
 | `map.mp4`, `reel.mp4` | Animated map and 9:16 reel |
 | `reshoot_takes/take_{n}.mp4` | Individual generated takes |
 | `reshoot_best.mp4`, `reshoot_best.json` | Best take and its scores |
+
+### Hosted editor
+
+The editor runs on Cloud Run behind a shared password: https://godshot-web-89539631284.us-central1.run.app
+
+- Runs, uploads and the model cache live on the bucket `gs://self-improving-ai-513000-godshot-web`, mounted at `/data`.
+- Model calls go through Vertex AI with the service's own account, so no API keys are in the image.
+- Redeploy after code changes with `scripts/deploy_web.sh`.
+- Read the password with `gcloud secrets versions access latest --secret godshot-web-password --project self-improving-ai-513000`.
 
 ## Evaluation
 
