@@ -12,7 +12,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 # --------------------------------------------------------------------------- helpers
 
@@ -107,6 +107,20 @@ class CamKey(_Timed):
     x: float
     y: float
     yaw_deg: float = 0.0
+    # Camera height above the floor (room units, None = eye level, 1.5) and tilt (positive = looking up,
+    # negative = looking down). Old maps have neither, so they read as a level camera at eye height.
+    height_m: float | None = Field(default=None, ge=0.1, le=12.0)
+    pitch_deg: float = Field(default=0.0, ge=-85.0, le=85.0)
+
+    @model_serializer(mode="wrap")
+    def _drop_level(self, handler: Any) -> dict[str, Any]:
+        """Leave the tilt fields out of the JSON for a level, eye-height key, so old maps save unchanged."""
+        d = handler(self)
+        if d.get("height_m") is None:
+            d.pop("height_m", None)
+        if d.get("pitch_deg") == 0:
+            d.pop("pitch_deg", None)
+        return d
 
 
 class MotionSegment(_Model):

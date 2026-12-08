@@ -69,6 +69,24 @@ def interp_camera(scene: SceneV1, t: float) -> Pose:
     return _lerp(a.x, b.x, f), _lerp(a.y, b.y, f), _lerp_angle(a.yaw_deg, b.yaw_deg, f)
 
 
+EYE_H = 1.5  # default camera height (room units) when a key gives none
+
+
+def interp_tilt(scene: SceneV1, t: float) -> tuple[float, float]:
+    """Camera (height, pitch_deg) at time t, linear between keys; eye level and level when unset."""
+    track = sorted(scene.camera.track, key=lambda k: k.t)
+    i, j, f = _bracket([k.t for k in track], t)
+    a, b = track[i], track[j]
+    ha = EYE_H if a.height_m is None else a.height_m
+    hb = EYE_H if b.height_m is None else b.height_m
+    return _lerp(ha, hb, f), _lerp(a.pitch_deg, b.pitch_deg, f)
+
+
+def interp_camera_full(scene: SceneV1, t: float) -> tuple[float, float, float, float, float]:
+    """(x, y, yaw_deg, height, pitch_deg) at time t. The first three match `interp_camera`."""
+    return (*interp_camera(scene, t), *interp_tilt(scene, t))
+
+
 def interp_actor(actor: Actor, t: float) -> tuple[float, float, float, bool]:
     """Actor (x, y, facing_deg, visible) at time t.
 

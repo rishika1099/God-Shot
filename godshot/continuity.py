@@ -379,7 +379,20 @@ def camera_items(scene_orig: SceneV1, scene_edited: SceneV1, max_items: int = 2)
         out.append(f"Camera angle: the {who} is seen {what} (the original showed them {old[0]}).")
         if len(out) >= max_items:
             break
-    return out + _out_of_frame_items(scene_orig, scene_edited, t)
+    return out + _tilt_items(scene_orig, scene_edited, t) + _out_of_frame_items(scene_orig, scene_edited, t)
+
+
+def _tilt_items(scene_orig: SceneV1, scene_edited: SceneV1, t: float) -> list[str]:
+    """A check item for a raised, lowered or tilted camera, so a take shot at eye level fails."""
+    from godshot import geometry
+    from godshot.reshoot import tilt_phrase
+
+    h, p = geometry.interp_tilt(scene_edited, t)
+    oh, op = geometry.interp_tilt(scene_orig, min(t, scene_orig.clip.duration_s))
+    phrase = tilt_phrase(h, p)
+    if phrase is None or (abs(h - oh) < 0.3 and abs(p - op) < 5):
+        return []
+    return [f"Camera angle: this is {phrase}, not an eye-level shot."]
 
 
 def _short_name(text: str) -> str:
