@@ -52,6 +52,20 @@ Omni refused 5 of 43 requests (12%), all on ordinary animated shots:
 
 High angles were refused 3 times out of 7 attempts. We record refusals and move on; we do not reword prompts to get past the filter.
 
-### Reliability
+## What broke in the test run
 
-Running four checked re-shoots at once ran the hosted instance out of memory once, and the jobs in flight were lost and resubmitted. Two at a time has been stable.
+This batch, plus uploading 10 new Tears of Steel shots, was run as a stress test. Everything that broke, and what we did about it:
+
+| What broke | Why | Fix |
+|---|---|---|
+| Uploading a clip to the hosted editor failed at once with `GEMINI_API_KEY not set` | The hosted service runs on Vertex only, and the verify/correct loop's verifier needs an API key | With no key, the run now saves the round 0 map marked "Not verified" instead of failing ([#38](https://github.com/rishika1099/God-Shot/pull/38)) |
+| The server was killed (out of memory) with four re-shoots at once, and every job in flight was lost | Each checked re-shoot holds frames, takes and 3D point clouds in memory, on one 16 GiB instance | Re-shoot and run jobs now share 2 slots (`GODSHOT_MAX_HEAVY_JOBS`); extra jobs wait as "queued" (#38) |
+| After a restart the editor polled a lost job forever | Jobs live in memory, so a restart forgets them and the API answered a bare 404 | The 404 now says the server was probably restarted, and the editor stops on it (#38). The batch driver resubmits lost jobs |
+| Two map builds died on a broken pipe while sending the video | A transient network error on a large inline video request, with no retry | Model calls now retry the same model on network errors and 5xx (#38) |
+| One map build was rate limited (429) and quietly fell back to the weaker flash model | The fallback kicked in on the first 429 | The same model is retried after 10 s and 30 s before any fallback (#38). The two rebuilt maps hit 429s and then succeeded on Argon |
+| Side Profile barely moved the camera on 9 of 19 shots (under 45 degrees) | It places the camera beside the people, which is where the original camera already was when they stand along its line of sight | It now swings 90 degrees around them in that case; all 19 move 52 to 90 degrees (#38). The batch used a 90 degree turn for the side angle |
+| 6 of 19 gallery takes kept roughly the original framing, yet passed the check | The camera-angle items are too easy to pass | Not fixed yet (see above) |
+| Omni refused some requests | Its safety filter, mostly on high angles; one take was blocked as third-party content | Not something to fix: recorded and skipped, never reworded |
+| The bucket mount threw `OutOfOrderError` on guide frames once | Writing many small files through gcsfuse | Not fixed yet; resubmitting worked |
+
+Two at a time has been stable since.
