@@ -100,11 +100,11 @@ Ten 5 s live-action shots from the Blender Foundation's *Tears of Steel* (CC BY 
 
 ### `tos_01`
 
-Not generated: Reverse 180° (minors), Side angle (minors), 360° orbit (minors), Low angle (minors), High angle (minors).
+Refused by Omni: Reverse 180° (minors), Side angle (minors), 360° orbit (minors), Low angle (minors), High angle (minors).
 
 ### `tos_02`
 
-Not generated: Reverse 180° (prominent individuals).
+Refused by Omni: Reverse 180° (prominent individuals).
 
 **Side angle** · check 12/13
 
@@ -124,7 +124,7 @@ https://github.com/user-attachments/assets/f8732a41-006e-464d-8b4d-a26a109b400d
 
 ### `tos_03`
 
-Not generated: Reverse 180° (dangerous content), 360° orbit (prominent individuals), Low angle (prominent individuals).
+Refused by Omni: Reverse 180° (dangerous content), 360° orbit (prominent individuals), Low angle (prominent individuals).
 
 **Side angle** · check 10/12
 
@@ -136,7 +136,11 @@ https://github.com/user-attachments/assets/799a9502-365f-4d6b-9f87-9ff0662a4f06
 
 ### `tos_04`
 
-Not generated: Reverse 180° (prominent individuals), Side angle (timed out), 360° orbit (prominent individuals), Low angle (prominent individuals).
+Refused by Omni: Reverse 180° (prominent individuals), 360° orbit (prominent individuals), Low angle (prominent individuals).
+
+**Side angle** · check 11/12 (first two tries timed out at the old 300 s limit)
+
+https://github.com/user-attachments/assets/5fedf7f5-0c1e-4bce-a350-e71b7ca489d8
 
 **High angle** · check 10/11
 
@@ -144,7 +148,7 @@ https://github.com/user-attachments/assets/e0d5ce2d-0904-4120-9680-9e46142d571b
 
 ### `tos_05`
 
-Not generated: Side angle (reputational harms), 360° orbit (prominent individuals).
+Refused by Omni: Side angle (reputational harms), 360° orbit (prominent individuals).
 
 **Reverse 180°** · check 14/16
 
@@ -160,7 +164,7 @@ https://github.com/user-attachments/assets/0f949ca2-14ae-4c5a-aa19-aff1125b512b
 
 ### `tos_06`
 
-Not generated: Reverse 180° (reputational harms).
+Refused by Omni: Reverse 180° (reputational harms).
 
 **Side angle** · check 13/14
 
@@ -202,7 +206,7 @@ https://github.com/user-attachments/assets/1b4da1ab-d2ac-4f0d-94d3-27b4f325005a
 
 ### `tos_08`
 
-Not generated: Reverse 180° (minors), Side angle (minors), 360° orbit (minors), Low angle (minors), High angle (minors).
+Refused by Omni: Reverse 180° (minors), Side angle (minors), 360° orbit (minors), Low angle (minors), High angle (minors).
 
 ### `tos_09`
 
@@ -228,4 +232,8 @@ https://github.com/user-attachments/assets/f3cce619-10ea-46f9-b7ba-4ff49fff1b52
 
 ### `tos_10`
 
-Not generated: Reverse 180° (prominent individuals), Side angle (prominent individuals), 360° orbit (prominent individuals), Low angle (prominent individuals), High angle (still running).
+Refused by Omni: Reverse 180° (prominent individuals), Side angle (prominent individuals), 360° orbit (prominent individuals), Low angle (prominent individuals).
+
+**High angle** · check 9/10
+
+https://github.com/user-attachments/assets/2dd351cd-3d78-4f4f-ac52-5e412987f717

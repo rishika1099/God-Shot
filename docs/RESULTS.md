@@ -54,6 +54,34 @@ Omni refused 7 of 95 requests (7%), all on ordinary animated shots:
 
 High angles and orbits were refused 3 times each out of 19. One more take (`ed_20` low angle) was blocked once as third-party content and went through on the retry. We record refusals and move on; we do not reword prompts to get past the filter.
 
+## Live action: Tears of Steel (December 2026)
+
+We added 10 live-action 5 s shots from the Blender Foundation's *Tears of Steel* (CC BY 3.0), built their maps on Vertex, and re-shot each at the same five camera moves on the hosted editor. Every take is in the [gallery](GALLERY.md#tears-of-steel-live-action).
+
+**Finished: 50 of 50** (26 videos and 24 refused by Omni).
+
+| Camera move | Videos | Mean check score |
+|---|---|---|
+| Reverse 180° | 3 | 0.86 |
+| Side angle | 6 | 0.86 |
+| 360° orbit | 4 | 0.84 |
+| Low angle | 5 | 0.89 |
+| High angle | 8 | 0.89 |
+| **All** | **26** | **0.87** |
+
+The lowest score was 0.67 (`tos_07` side angle), and the median re-shoot took 10.1 min.
+
+**Omni refused 24 of 50 live-action requests (48%), against 7 of 95 (7%) on the animated shots.** The reasons it gave:
+
+| Reason Omni gave | Refusals | Shots |
+|---|---|---|
+| "contains certain prominent individuals" (refused at submission) | 11 | `tos_02`, `tos_03`, `tos_04`, `tos_05`, `tos_10` |
+| "unable to process photorealistic videos of minors" | 10 | every angle of `tos_01` and `tos_08` |
+| "reputational harms" in the generated video | 2 | `tos_05`, `tos_06` |
+| "dangerous content" in the generated video | 1 | `tos_03` |
+
+The "minors" refusals look like false positives: the frames we checked from `tos_01` and `tos_08` show adults. Reverses were refused most (7 of 10) and high angles least (2 of 10). As with the animated shots, we record refusals and never reword prompts to get past the filter. Practical takeaway: Omni re-shoots of real actors are unreliable, and some shots cannot be re-shot at all.
+
 ## What broke in the test run
 
 This batch, plus uploading 10 new Tears of Steel shots, was run as a stress test. Everything that broke, and what we did about it:
@@ -67,7 +95,7 @@ This batch, plus uploading 10 new Tears of Steel shots, was run as a stress test
 | Two map builds died on a broken pipe while sending the video | A transient network error on a large inline video request, with no retry | Model calls now retry the same model on network errors and 5xx (#38) |
 | One map build was rate limited (429) and quietly fell back to the weaker flash model | The fallback kicked in on the first 429 | The same model is retried after 10 s and 30 s before any fallback (#38). The two rebuilt maps hit 429s and then succeeded on Argon |
 | One map build hung for 3 hours on a single model call | Model clients had no request timeout | Requests now time out after 10 min (`GODSHOT_HTTP_TIMEOUT_S`) and are retried like other network errors (#38) |
-| Three Tears of Steel takes failed with "not done after 300 s" | Under load Omni took longer than our 300 s limit; two of the three generations completed later anyway | The limit is now 600 s (`GODSHOT_OMNI_TIMEOUT_S`), and those takes are re-run (#38) |
+| Two Tears of Steel takes failed with "not done after 300 s" | Under load Omni took longer than our 300 s limit; two of the three generations completed later anyway | The limit is now 600 s (`GODSHOT_OMNI_TIMEOUT_S`) (#38). Re-run on the new limit, `tos_04` side finished in 3.3 min and scored 0.92 |
 | Side Profile barely moved the camera on 9 of 19 shots (under 45 degrees) | It places the camera beside the people, which is where the original camera already was when they stand along its line of sight | It now swings 90 degrees around them in that case; all 19 move 52 to 90 degrees (#38). The batch used a 90 degree turn for the side angle |
 | 6 of 19 gallery takes kept roughly the original framing, yet passed the check | The camera-angle items are too easy to pass | Not fixed yet (see above) |
 | Omni refused some requests | Its safety filter, mostly on high angles; one take was blocked as third-party content, and a live-action Tears of Steel reverse was blocked as "photorealistic videos of minors" (the shot shows adults) | Not something to fix: recorded and skipped, never reworded |
