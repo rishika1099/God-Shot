@@ -4,7 +4,21 @@
 
 Built at the Gemini 4 NYC Hackathon (Cerebral Valley x Google DeepMind), Nov 21, 2026. Track: **Element 119**.
 
-**Try it:** [godshot-web-89539631284.us-central1.run.app](https://godshot-web-89539631284.us-central1.run.app) (hosted editor with 19 sample shots; re-shoots run on our Google Cloud credits, so please go easy). See the [re-shoot gallery](#re-shoot-gallery) for one re-shoot of each.
+**Try it:** [godshot-web-89539631284.us-central1.run.app](https://godshot-web-89539631284.us-central1.run.app) (hosted editor with 19 sample shots; re-shoots run on our Google Cloud credits, so please go easy).
+
+## Examples
+
+Original on the left, AI re-shoot on the right. The reverse swings the camera 180° to the other side of the room; the low angle uses the new camera height and tilt.
+
+**Reverse 180°** (`ed_44`, *Elephants Dream*)
+
+https://github.com/user-attachments/assets/b8bda7da-1f5f-4e6d-9012-579a44b0ff19
+
+**Low angle** (`bbb_meadow`, *Big Buck Bunny*)
+
+https://github.com/user-attachments/assets/ef83a464-8cdf-41c6-8862-ac64c155a5ef
+
+**More:** the [re-shoot gallery](docs/GALLERY.md) has one re-shoot for each of the 19 sample shots, across reverse, side, 360° orbit, low and high angles.
 
 ## What it does
 
@@ -118,144 +132,11 @@ Important details:
 - **Audio** from the original clip is carried into the 3D guide video.
 - **Every generated video** receives a visible "AI-generated re-shoot" label.
 
-### Keeping the original's look: continuity sheet, check, look transfer
-
-Video models fill in anything the prompt leaves out with their own defaults: clear sky, a hood that was never there, a collar that drops halfway. Three options keep a re-shoot looking like the same film:
-
-- **Continuity sheet** (`--continuity auto`, or a JSON path): one cached model call writes down, from the original clip, each person's face, hair, clothes and how they are worn, the setting, weather and atmosphere (fog, snow, dust, smoke) and how visibility changes over the shot, the light, the palette and the image texture, plus a must-keep list of yes/no statements. All of it goes into the prompt. Make the sheet first with `python -m godshot continuity CLIP --orig scene.json -o sheet.json`, fix any wrong line, and pass the file, so mistakes are caught before paying for a take. Hand-written `--appearance` text still replaces the sheet's people.
-- **Check and retry** (`--check N`): each take is checked frame by frame against the must-keep list, plus a line about the new camera angle worked out from the edited map (for example "seen in profile from their right side"), so a take that keeps the look but ignores the move also fails. The sheet also records each person's character design (face shape, nose, proportions, age, how worn they look), and the check fails a lookalike in the right clothes or a change of image style. Failed items become fix lines for up to N more takes. The best take is kept as `reshoot_checked.mp4`. This needs no Decisions API, so it works with Vertex alone.
-- **Face close-ups** (on with `--check`): one cached model call finds each person's head and shoulders in a few frames of the original; the crops become the identity references for the generator and are shown to the check. Hand-given `--identity-ref` stills win.
-- **Look transfer** (`--look-match`): measures haze, softness, glow, colour and grain in the original and moves the take toward them before the label is burned in. A take crisper than the original is blurred to match; light spill (bloom) is added if the original glows more. Nothing is ever sharpened or de-hazed. Haze is added only where the take is clearer than the original at the same moment, in the original's haze colour, more on far pixels when the 3D extras are installed. Letterbox bars are ignored.
-
-```bash
-python -m godshot reshoot CLIP --orig scene.json --edited edited.json -o out/reshoot \
-  --mode reproject --continuity auto --check 1 --look-match
-```
-
-When the new angle sees almost nothing the original camera saw (for example a 180 degree reverse), the guide holds little real footage and the generator has to invent the people and the set. The result then carries a warning with the share of real footage in the guide (CLI, `reshoot_checked.json`, `reshoot_best.json` and the web message).
-
-When a model is rate limited (HTTP 429), every model call (extraction, text edits, novel-view analysis, acting beats, correction, prompt polish, checks) moves on to the models in `GODSHOT_MODEL_FALLBACKS` and logs which one answered.
-
-In the web editor, a re-shoot with no `GEMINI_API_KEY` (Vertex only) uses the continuity sheet, one check-and-retry and look transfer, and the finished message shows the continuity score. With the key it keeps the Decisions API conformance score.
-
-The editor map is an overhead plan (x, y, yaw), so camera height and tilt are not editable: low and high angles can only come from a text edit.
-
-### Optional: run the models on Vertex AI
-
-Argon, Hydrogen, and Omni can run on Vertex AI, billed to a Google Cloud project (for example one funded by course credits) instead of the Gemini API key. Sign in once, then set the project in `.env`:
-
-```bash
-gcloud auth application-default login
-```
-
-```
-GODSHOT_VERTEX_PROJECT=your-gcp-project-id
-GODSHOT_VERTEX_LOCATION=global
-```
-
-The project needs the Vertex AI API enabled. Extraction, correction, acting beats, text edits, and Omni then run on Vertex. Vertex has no Files API, so clips (up to 20 MB) are sent inline. The Decisions API verifier is not on Vertex and still needs `GEMINI_API_KEY`, so verification and scoring a take still need that key.
-
-Omni on Vertex refuses inputs it recognizes as showing prominent people (`prohibited_content`), which can include actors in open-licensed films.
-
-### Optional backend: Wan VACE on fal.ai
-
-Omni is the default. Wan VACE 14B (`fal-ai/wan-vace-14b`) can generate the guided takes instead. It receives the same guide video with `task=depth`, so fal extracts depth from the guide and Wan paints the scene over that geometry, matching the guide's frame count and fps. Scoring, retries, and labels are unchanged.
-
-```bash
-pip install -r requirements-wan.txt
-```
-
-Then set `GODSHOT_RESHOOT_BACKEND=wan_vace` and `FAL_KEY` in `.env`, or pass `--backend wan_vace` to `reshoot`. Notes:
-
-- **Cost:** about $0.04 (480p) to $0.08 (720p) per output second, billed by fal.
-- **Privacy:** the guide and reference frames are uploaded to fal's CDN, where URLs are public. Uploads are set to expire after 1 hour.
-- **Text mode** (no guide) always uses Omni.
-- **Status:** tested offline only; no live fal run yet.
-
-### Direct agents (CLI option)
-
-`--direct` adds a small agent team that directs performance and requested changes. It does not change the camera path or map positions.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant U as User
-    participant A as Scene analyst (Argon)
-    participant I as Interpreter (Hydrogen)
-    participant D as Director (Argon)
-    participant O as Omni
-    participant V as Decision 1
-    participant C as Critic (Argon)
-
-    U->>A: Original clip and map
-    A-->>I: Intent, beats, performance, must-preserve items
-    U->>I: Map diff and optional request
-    I-->>D: Typed changes, locked items, success checks
-    D-->>O: Performance direction
-    O-->>V: Generated take
-    V-->>C: Conformance, preservation, fulfilment
-    alt Critic asks for revision
-        C-->>O: Corrections for one more take
-        O-->>V: Revised take
-    else Critic accepts
-        C-->>U: Keep best take
-    end
-```
+Details: [continuity sheet and look transfer, Vertex AI, Wan VACE, and the direct agents](docs/PIPELINE.md).
 
 ## Scene contract
 
-Every stage shares versioned Pydantic contracts in [`godshot/schema.py`](godshot/schema.py).
-
-```mermaid
-classDiagram
-    class SceneV1 {
-        clip
-        room
-        objects
-        actors
-        camera
-        low_confidence
-    }
-    class Camera {
-        hfov_deg
-        track
-        motion_segments
-    }
-    class Actor {
-        id
-        visual_description
-        track
-        confidence
-    }
-    class Obj {
-        id
-        type
-        visual_description
-        center
-        size
-        confidence
-    }
-    class CheckV1 {
-        check_id
-        template
-        entities
-        t
-        expected
-        question
-        result
-    }
-    class LabelV1 {
-        clip_id
-        source
-        split
-        labels
-    }
-    SceneV1 *-- Camera
-    SceneV1 *-- "many" Actor
-    SceneV1 *-- "many" Obj
-    SceneV1 ..> CheckV1 : generates
-    LabelV1 ..> SceneV1 : human evaluation
-```
+The JSON schema every step reads and writes (`scene.v1`) is in [docs/SCENE_CONTRACT.md](docs/SCENE_CONTRACT.md).
 
 ## Quick start
 
@@ -302,50 +183,7 @@ GODSHOT_OFFLINE=1 python -m godshot web
 
 ### Command line
 
-```bash
-python -m godshot smoke
-```
-
-```bash
-python -m godshot baseline clips/shot.mp4 -o out/shot
-```
-
-Run the full loop and render the reel:
-
-```bash
-python -m godshot run clips/shot.mp4 -o out/shot
-```
-
-Re-shoot from a map saved by the editor:
-
-```bash
-python -m godshot reshoot clips/shot.mp4 --orig out/shot/scene_final.json --edited out/shot/scene_edit_1.json -o out/shot/reshoot --n 2 --mode reproject
-```
-
-Add directing agents and a free-text request:
-
-```bash
-python -m godshot reshoot clips/shot.mp4 --orig out/shot/scene_final.json --edited out/shot/scene_edit_1.json -o out/shot/directed --n 2 --direct --critic 1 --request "make the actor limp"
-```
-
-Score any video against a map:
-
-```bash
-python -m godshot conformance path/to/video.mp4 --edited out/shot/scene_edit_1.json
-```
-
-### Output files
-
-| File | Contents |
-|---|---|
-| `scene_r{n}.json` | Scene map for round 0 and each accepted correction |
-| `checks_r{n}.json` | Checks and verifier answers for those rounds |
-| `scene_final.json` | Final accepted map with low-confidence marks |
-| `scene_edit_{n}.json` | Maps saved from the editor |
-| `loop_log.json` | Scores, regressions, changes, tokens, and latency |
-| `map.mp4`, `reel.mp4` | Animated map and 9:16 reel |
-| `reshoot_takes/take_{n}.mp4` | Individual generated takes |
-| `reshoot_best.mp4`, `reshoot_best.json` | Best take and its scores |
+Every step also runs from the terminal: see [docs/CLI.md](docs/CLI.md) for the commands and the files each run writes.
 
 ### Hosted editor
 
@@ -355,100 +193,6 @@ The editor runs on Cloud Run and is open to anyone with the link: https://godsho
 - Model calls go through Vertex AI with the service's own account, so no API keys are in the image.
 - Redeploy after code changes with `scripts/deploy_web.sh`.
 - To put it behind a password again, set `GODSHOT_PASSWORD` (the gate in `godshot/web/gate.py` turns on by itself).
-
-## Re-shoot gallery
-
-One re-shoot for each of the 19 sample shots in the hosted editor, spread across five camera moves. Each video plays the original (left) next to the re-shoot (right). Every re-shoot was made by the hosted editor itself: the camera move comes from the editor's own buttons (Reverse 180°, Side Profile, 360° Orbit, and the new Low Angle and High Angle), then Omni renders it and the continuity check scores it. Where Side Profile would barely move the camera (the person was already in profile), we swung the camera 90° around them instead.
-
-- **Check** is how many items on the continuity sheet the checker marked as kept (people, outfits, props, set, and the new camera angle).
-- **Angle change** is our own judgment from a frame about 1 s into each take. *Clear* means the shot really moved to the new angle. *Subtle* means Omni stayed close to the original framing, even where the check passed.
-- Omni's safety filter refused the high angle on `ed_12` and `ed_44` (false positives), so those two clips show a side angle and a reverse instead.
-
-### Reverse 180°
-
-**`ed_08`** (Elephants Dream) · check 9/12 · angle change: clear
-
-https://github.com/user-attachments/assets/523c7ce4-1fd5-4edd-a6e4-3854adbfb34b
-
-**`ed_43`** (Elephants Dream) · check 12/16 · angle change: clear
-
-https://github.com/user-attachments/assets/028696a6-5cf7-4965-bdc5-f4db7daf61d7
-
-**`ed_44`** (Elephants Dream) · check 9/9 · angle change: clear
-
-https://github.com/user-attachments/assets/b8bda7da-1f5f-4e6d-9012-579a44b0ff19
-
-**`sin_59`** (Sintel) · check 11/11 · angle change: clear
-
-https://github.com/user-attachments/assets/e0c9cb5f-4ace-4b2a-bdd7-e70ddc12b2af
-
-**`sintel_alley`** (Sintel) · check 8/9 · angle change: subtle
-
-https://github.com/user-attachments/assets/d0a20342-35e0-40b5-9a16-89a4f2cd5bcc
-
-### Side angle
-
-**`ed_01`** (Elephants Dream) · check 11/11 · angle change: clear
-
-https://github.com/user-attachments/assets/ebaba047-28eb-4079-a30c-5b87121ef5d3
-
-**`ed_10`** (Elephants Dream) · check 10/11 · angle change: clear
-
-https://github.com/user-attachments/assets/9695b7d5-8d66-4b39-8f58-4f87b111fd13
-
-**`ed_12`** (Elephants Dream) · check 9/10 · angle change: clear
-
-https://github.com/user-attachments/assets/bb86b076-2b81-4413-a237-f352bc5115c9
-
-**`ed_30`** (Elephants Dream) · check 12/13 · angle change: subtle
-
-https://github.com/user-attachments/assets/6e8c0683-f04e-4aa4-9ca5-e924386741a8
-
-**`ed_door`** (Elephants Dream) · check 10/11 · angle change: clear
-
-https://github.com/user-attachments/assets/d1aabf08-952d-45c8-a19f-d2963fb381ee
-
-### 360° orbit
-
-**`ed_02`** (Elephants Dream) · check 10/11 · angle change: subtle
-
-https://github.com/user-attachments/assets/bf39a7b9-8fe0-4be3-b5ae-e3f846d06306
-
-**`ed_15`** (Elephants Dream) · check 11/13 · angle change: subtle
-
-https://github.com/user-attachments/assets/83fd3dca-f2c1-48fb-a3d4-f74bdc862a08
-
-**`ed_35`** (Elephants Dream) · check 9/11 · angle change: clear
-
-https://github.com/user-attachments/assets/f4c6c5f3-fabb-4076-83b8-e3d35766ccf3
-
-**`ed_53`** (Elephants Dream) · check 9/12 · angle change: clear
-
-https://github.com/user-attachments/assets/a8351d76-040b-440d-8d3f-e8715bef6d05
-
-### Low angle
-
-**`bbb_meadow`** (Big Buck Bunny) · check 8/9 · angle change: clear
-
-https://github.com/user-attachments/assets/ef83a464-8cdf-41c6-8862-ac64c155a5ef
-
-**`ed_19`** (Elephants Dream) · check 8/11 · angle change: subtle
-
-https://github.com/user-attachments/assets/0346f712-efe6-4d1a-bb79-4fc68a5bd0c1
-
-**`ed_38`** (Elephants Dream) · check 11/12 · angle change: clear
-
-https://github.com/user-attachments/assets/8315d24b-2714-4935-8d75-de75d7ee6a1e
-
-**`ed_48`** (Elephants Dream) · check 8/9 · angle change: subtle
-
-https://github.com/user-attachments/assets/e8be716d-42e4-4a1d-8308-94d67a00506a
-
-### High angle
-
-**`ed_20`** (Elephants Dream) · check 10/11 · angle change: clear
-
-https://github.com/user-attachments/assets/3e88339a-465b-497c-8ecc-0715d969ceb1
 
 ## Evaluation
 
@@ -477,51 +221,9 @@ python eval/score.py summary --split test
 
 We do not publish an accuracy claim until these runs finish on the frozen test split.
 
-## Project structure
-
-```text
-godshot/
-  __main__.py    CLI
-  config.py      Environment and model IDs
-  schema.py      Shared contracts
-  cache.py       Disk cache for API responses
-  ingest.py      Upload and frame extraction
-  extract.py     Argon scene extraction
-  geometry.py    Projection and scene math
-  checks.py      Geometric check generation
-  verify.py      Decisions API verifier
-  correct.py     Argon correction
-  pipeline.py    Verify-and-correct loop
-  render.py      Animated overhead map
-  compose.py     9:16 reel and comparison video
-  edit.py        Map edits and text instructions
-  reshoot.py     Omni generation and scoring
-  reproject.py   Depth, pose, and novel-view guide
-  direct.py      Analyst, director, and critic agents
-  web/           FastAPI app and browser UI
-eval/            Clips manifest, labels, and evaluation
-tests/           Unit and integration tests
-.claude/specs/   Feature specs and status board
-```
-
 ## Development
 
-```bash
-ruff check .
-```
-
-```bash
-pytest
-```
-
-Work is organized as specs in [`.claude/specs/`](.claude/specs/). Use a branch named `<owner>/<spec>-<slug>` and open a PR. `main` changes only through group-approved PRs. See [CLAUDE.md](CLAUDE.md#git-workflow-own-branches-group-approved-prs).
-
-| Owner | Area | Specs |
-|---|---|---|
-| **Prajesh** | Foundation, ingest, Omni re-shoot | S00, S01, S12 |
-| **Siva** | Geometry, Decisions verifier, web UI, scoring | S03, S05, S09, S11 |
-| **Akash** | Extraction, renderer, reel, Direct agents | S02, S07, S08, S14 |
-| **Rishika** | Checks, correction loop, eval data, charts, pitch | S04, S06, S10, S13 |
+Repo layout, tests and lint: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Data and licenses
 
