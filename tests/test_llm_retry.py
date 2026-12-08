@@ -81,3 +81,12 @@ def test_model_clients_have_a_timeout(monkeypatch):
     assert config.http_timeout_ms() == 42_000
     monkeypatch.setenv("GODSHOT_HTTP_TIMEOUT_S", "soon")
     assert config.http_timeout_ms() == 600_000
+
+
+def test_omni_timeout_default_and_env(monkeypatch):
+    from godshot import reshoot
+
+    monkeypatch.delenv("GODSHOT_OMNI_TIMEOUT_S", raising=False)
+    assert reshoot.omni_timeout_s() == 600.0
+    monkeypatch.setenv("GODSHOT_OMNI_TIMEOUT_S", "900")
+    assert reshoot.omni_timeout_s() == 900.0

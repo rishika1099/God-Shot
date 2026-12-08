@@ -13,6 +13,7 @@ import base64
 import json
 import logging
 import math
+import os
 import shutil
 import subprocess
 import time
@@ -41,7 +42,9 @@ MAX_REFS = 6
 # say ≤ 15 s per output (VERIFY above 12 s). Text→video durations are "5s"–"8s" (models.md).
 OMNI_EDIT_MAX_S = 15.0
 TEXT_MIN_S, TEXT_MAX_S = 5, 8
-OMNI_TIMEOUT_S = 300.0
+# How long to wait for one Omni generation (GODSHOT_OMNI_TIMEOUT_S). Usually 50 to 120 s, but under load
+# takes ran past 300 s and then completed, so a 300 s limit threw away work that would have succeeded.
+OMNI_TIMEOUT_S = 600.0
 OMNI_POLL_S = 5.0
 
 # Interaction statuses (google-genai 3.6.1, types/interactions/interaction.py).
@@ -74,6 +77,13 @@ def _image_block(jpeg: bytes) -> dict[str, Any]:
 
 def _status(interaction: Any) -> str:
     return str(getattr(interaction, "status", "") or "").lower()
+
+
+def omni_timeout_s() -> float:
+    try:
+        return float(os.environ.get("GODSHOT_OMNI_TIMEOUT_S", OMNI_TIMEOUT_S))
+    except ValueError:
+        return OMNI_TIMEOUT_S
 
 
 def _wait(client: Any, interaction: Any, timeout_s: float, poll_s: float) -> Any:
@@ -163,7 +173,7 @@ def generate_video(
     aspect_ratio: str = "16:9",
     guide: bytes | None = None,
     task: str | None = None,
-    timeout_s: float = OMNI_TIMEOUT_S,
+    timeout_s: float | None = None,
     poll_s: float = OMNI_POLL_S,
 ) -> Path:
     """Reference JPEGs (≤ 6) + text [+ guide video] → Omni video saved to `out`.
@@ -186,7 +196,9 @@ def generate_video(
     def call() -> bytes:
         for wait in (*OMNI_BUSY_WAITS_S, None):
             try:
-                return _omni_call(refs, prompt, params, timeout_s, poll_s, guide=guide, task=task)
+                return _omni_call(
+                    refs, prompt, params, timeout_s or omni_timeout_s(), poll_s, guide=guide, task=task
+                )
             except Exception as e:
                 busy = isinstance(e, OmniBusy) or (not isinstance(e, OmniError) and _is_busy(str(e)))
                 if not busy or wait is None:
@@ -328,12 +340,15 @@ def _lerp3(
 
 def _actor_arm_pose(
     actor_desc: str, t: float, beats: Sequence[dict[str, Any]] | None
-) -> tuple[
-    tuple[float, float, float],
-    tuple[float, float, float],
-    tuple[float, float, float],
-    tuple[float, float, float],
-] | None:
+) -> (
+    tuple[
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+    ]
+    | None
+):
     """Return (r_elbow, r_hand, l_elbow, l_hand) in actor-local (right, forward, up) offsets from the
     actor's center at shoulder height, driven by timestamped performance beats."""
     if not beats:
@@ -452,11 +467,11 @@ def _blockout_frame(
         for k, face in enumerate(_box_faces(ax, ay, bw, bd, facing, 0.0, bh)):
             add(face, _shade(base, body_shade[k]))
         head_cols = (
-            (52, 40, 32),     # k=0 back (hair)
+            (52, 40, 32),  # k=0 back (hair)
             (210, 176, 146),  # k=1 right side
             (238, 206, 174),  # k=2 front (face)
             (210, 176, 146),  # k=3 left side
-            (52, 40, 32),     # k=4 top (hair)
+            (52, 40, 32),  # k=4 top (hair)
         )
         for k, face in enumerate(_box_faces(ax, ay, ACTOR_HEAD, ACTOR_HEAD, facing, bh, bh + ACTOR_HEAD)):
             add(face, head_cols[k])
@@ -754,8 +769,10 @@ def _tilt_line(scene: SceneV1, scene_orig: SceneV1 | None) -> str | None:
         oh, op = geometry.interp_tilt(scene_orig, min(dur / 2, scene_orig.clip.duration_s))
         if abs(oh - height) < 0.3 and abs(op - pitch) < 5:
             return None
-    look = "people loom above the lens, the ceiling or sky shows behind their heads" if pitch > 0 else (
-        "we look down on the people's heads and shoulders and see much more of the floor"
+    look = (
+        "people loom above the lens, the ceiling or sky shows behind their heads"
+        if pitch > 0
+        else ("we look down on the people's heads and shoulders and see much more of the floor")
     )
     return f"Camera height: {phrase} ({look}). Hold this height and tilt for the whole shot."
 
@@ -1131,7 +1148,9 @@ def performance_beats(
     def call() -> dict[str, Any]:
         uri = ingest.upload(clip)
         data, _ = llm.generate_json(
-            model, [ingest.video_part(uri, max(cfg.FPS, 4)), prompt], _Beats.model_json_schema(),
+            model,
+            [ingest.video_part(uri, max(cfg.FPS, 4)), prompt],
+            _Beats.model_json_schema(),
             client=get_model_client(),
         )
         return data
@@ -1271,9 +1290,7 @@ def reference_images(
     if scene_edited is not None:
         vis_obj_ids = _visible_object_ids(scene_edited, scene_edited.clip.duration_s)
         objs.sort(key=lambda o: 0 if o.id in vis_obj_ids else 1)
-        _, is_reverse_cam = _camera_angle_shift_notes(
-            scene_edited, scene_orig, scene_edited.clip.duration_s
-        )
+        _, is_reverse_cam = _camera_angle_shift_notes(scene_edited, scene_orig, scene_edited.clip.duration_s)
     entities_for_crops = (
         list(scene_orig.actors) if len(scene_orig.actors) >= 2 else [*scene_orig.actors, *objs]
     )
@@ -1287,9 +1304,7 @@ def reference_images(
         if (
             is_reverse_cam
             and e.id not in actor_ids
-            and any(
-                k in f"{e.type} {e.visual_description}".lower() for k in ("laptop", "screen", "monitor")
-            )
+            and any(k in f"{e.type} {e.visual_description}".lower() for k in ("laptop", "screen", "monitor"))
             and len(refs) >= 3
         ):
             continue  # avoid blasting Omni with a front-facing green-screen crop on a 180° reverse shot!
@@ -1718,8 +1733,9 @@ def reshoot_best(
                 )
                 shared_extra = {"guide_override": guide_path, "novel_view_brief": nv_brief}
             except Exception as e:
-                log.warning("shared 3D reprojection failed (%s: %s); falling back to blockout",
-                            type(e).__name__, e)
+                log.warning(
+                    "shared 3D reprojection failed (%s: %s); falling back to blockout", type(e).__name__, e
+                )
 
     def make(k: int, take_pack: Any, action_fix: str = "") -> Path:
         out = out_dir / f"take_{k + 1}.mp4"
@@ -1987,9 +2003,11 @@ def _fix_from_items(items: Sequence[dict[str, Any]]) -> str:
     failed = [i["item"].strip().rstrip(".") for i in items if not i.get("kept") and i.get("item", "").strip()]
     if not failed:
         return ""
-    return "The last take got these wrong. Make each one true from the first frame to the last: " + "; ".join(
-        failed
-    ) + "."
+    return (
+        "The last take got these wrong. Make each one true from the first frame to the last: "
+        + "; ".join(failed)
+        + "."
+    )
 
 
 def conformance(
@@ -2137,9 +2155,23 @@ def _pick_action_times(dur: float, beats: Sequence[dict[str, Any]] | None = None
         ranked = sorted(
             beats,
             key=lambda b: (
-                0 if any(w in str(b.get("action", "")).lower() for w in (
-                    "punch", "hit", "slam", "smash", "strike", "fist", "throw", "grab", "kick", "jump",
-                )) else 1,
+                0
+                if any(
+                    w in str(b.get("action", "")).lower()
+                    for w in (
+                        "punch",
+                        "hit",
+                        "slam",
+                        "smash",
+                        "strike",
+                        "fist",
+                        "throw",
+                        "grab",
+                        "kick",
+                        "jump",
+                    )
+                )
+                else 1,
                 max(0.05, float(b.get("t1", 0)) - float(b.get("t0", 0))),
             ),
         )
