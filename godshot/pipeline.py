@@ -302,6 +302,23 @@ def run_loop(
     return final_scene, loop_log
 
 
+UNVERIFIED_NOTE = (
+    "Not verified: no GEMINI_API_KEY, so the Decisions verifier was unavailable and the verify/correct "
+    "loop was skipped (round 0 map only)."
+)
+
+
+def _save_unverified(scene0: SceneV1, out_dir: Path) -> SceneV1:
+    """Without an API key (e.g. Vertex only) the Decisions verifier is unavailable: keep the round 0 map,
+    say so in its notes, and write an empty loop log so the editor still opens the run."""
+    log.warning(UNVERIFIED_NOTE)
+    scene = scene0.model_copy(update={"model_notes": (scene0.model_notes + "\n" + UNVERIFIED_NOTE).strip()})
+    scene.save(out_dir / "scene_r0.json")
+    scene.save(out_dir / "scene_final.json")
+    (out_dir / "loop_log.json").write_text("[]\n", encoding="utf-8")
+    return scene
+
+
 def run(
     clip: Path,
     out_dir: Path,
@@ -359,15 +376,18 @@ def run(
         assert isinstance(res, tuple)
         return res
 
-    final_scene, _ = run_loop(
-        scene0,
-        frames_dir,
-        out_path,
-        verify_fn=_verify_real,
-        correct_fn=_correct_real,
-        max_rounds=max_rounds,
-        on_before_verify=_extract_needed_frames,
-    )
+    if load_config().API_KEY:
+        final_scene, _ = run_loop(
+            scene0,
+            frames_dir,
+            out_path,
+            verify_fn=_verify_real,
+            correct_fn=_correct_real,
+            max_rounds=max_rounds,
+            on_before_verify=_extract_needed_frames,
+        )
+    else:
+        final_scene = _save_unverified(scene0, out_path)
 
     if render_reel:
         try:

@@ -41,3 +41,9 @@ def _no_network_beats(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
         from godshot import reshoot
 
         monkeypatch.setattr(reshoot, "performance_beats", lambda *a, **k: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_model_retry_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never sleep: no same-model retries unless a test sets GODSHOT_RETRY_WAITS itself."""
+    monkeypatch.setenv("GODSHOT_RETRY_WAITS", "")

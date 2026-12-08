@@ -877,6 +877,7 @@ function applyPovPreset(pov) {
   let newFov = S.orig.camera.hfov_deg;
   let bannerText = "";
 
+  let profSide = null;  // Side Profile: null undecided, 0 keep the lateral spot, 1 or 2 the swing side
   for (let i = 0; i <= steps; i++) {
     const f = i / steps, t = roundN(dur * f, 3);
     const L = actorsByX[0] ? actorAt(actorsByX[0], t) : L0;
@@ -913,10 +914,27 @@ function applyPovPreset(pov) {
         : `Reverse 180° Angle · opposite side of set (${Math.round(newFov)}° FOV)`;
     } else if (pov === "profile") {
       const off = solo ? 0 : 0.35;
-      const p = clampBeforeWalls(S.scene, mid, {
+      let p = clampBeforeWalls(S.scene, mid, {
         x: mid.x + (sep * 0.5 + 1.65) * ux + off * nx,
         y: mid.y + (sep * 0.5 + 1.65) * uy + off * ny,
       });
+      // When the people stand along the original line of sight, their side is where the camera already
+      // is, and the "profile" barely moved it (under 45 degrees on 9 of 19 test clips). Then swing the
+      // original camera 90 degrees around them instead, on whichever side has more room.
+      const ang = (a, b) => Math.abs(((Math.atan2(a.y - mid.y, a.x - mid.x) - Math.atan2(b.y - mid.y, b.x - mid.x)
+        + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+      const sepA = ang(p, oc);
+      if (profSide !== 0 && (profSide || sepA < Math.PI / 4 || sepA > (3 * Math.PI) / 4)) {
+        const d = Math.max(1.5, Math.hypot(oc.x - mid.x, oc.y - mid.y));
+        const a0 = Math.atan2(oc.y - mid.y, oc.x - mid.x);
+        const sides = [a0 + Math.PI / 2, a0 - Math.PI / 2].map((a) =>
+          clampBeforeWalls(S.scene, mid, { x: mid.x + Math.cos(a) * d, y: mid.y + Math.sin(a) * d }));
+        const room = (q) => Math.hypot(q.x - mid.x, q.y - mid.y);
+        profSide ||= room(sides[0]) >= room(sides[1]) ? 1 : 2;  // decided once, so it never flips mid-shot
+        p = sides[profSide - 1];
+      } else {
+        profSide = 0;
+      }
       x = p.x;
       y = p.y;
       yaw = yawTowards(x, y, mid.x, mid.y);
@@ -1908,6 +1926,7 @@ $("upload").onchange = async (e) => {
 
 function watchJob(id) {
   clearInterval(S.jobTimer);
+  let misses = 0;
   S.jobTimer = setInterval(async () => {
     try {
       const j = await api(`/api/job/${id}`);
@@ -1925,7 +1944,11 @@ function watchJob(id) {
         }
         else { msg(`Run finished in ${j.elapsed_s}s.`); await loadRuns(j.clip_id); }
       }
-    } catch (e) { clearInterval(S.jobTimer); msg(e.message, true); }
+      misses = 0;
+    } catch (e) {
+      // A lost job (404 after a restart) stops at once; a blip while the server restarts gets a few tries.
+      if (/job not found/.test(e.message) || ++misses >= 10) { clearInterval(S.jobTimer); msg(e.message, true); }
+    }
   }, 1000);
 }
 

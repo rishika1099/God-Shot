@@ -380,6 +380,18 @@ def reshoot_route(clip_id: str, body: EditBody) -> dict[str, Any]:
 # --------------------------------------------------------------------------- jobs (live runs)
 
 
+def _max_heavy_jobs() -> int:
+    """How many re-shoot or run jobs may work at once (GODSHOT_MAX_HEAVY_JOBS, default 2). Each re-shoot
+    holds frames, takes and 3D point clouds in memory; four at once ran a 16 GiB instance out of memory."""
+    try:
+        return max(1, int(os.environ.get("GODSHOT_MAX_HEAVY_JOBS", "2")))
+    except ValueError:
+        return 2
+
+
+_HEAVY_SLOTS = threading.BoundedSemaphore(_max_heavy_jobs())
+
+
 def _start_job(kind: str, clip_id: str, work: Any) -> str:
     """Start `work` in a thread. A second request for the same kind and clip while one runs (a double
     click) joins the running job instead of starting another one in the same folder."""
@@ -400,7 +412,10 @@ def _start_job(kind: str, clip_id: str, work: Any) -> str:
 
     def runner() -> None:
         try:
-            work(job)
+            with _HEAVY_SLOTS:
+                job["stage"] = "starting"
+                job["started"] = time.time()
+                work(job)
             job["status"] = "done"
             job["stage"] = "done"
         except NotImplementedError as e:
@@ -462,7 +477,10 @@ async def start_run(request: Request, name: str = "clip.mp4") -> dict[str, Any]:
 def get_job(job_id: str) -> dict[str, Any]:
     job = JOBS.get(job_id)
     if job is None:
-        raise HTTPException(404, "no such job")
+        raise HTTPException(
+            404,
+            "job not found: the server keeps jobs in memory, so it was probably restarted. Start it again.",
+        )
     out = {k: v for k, v in job.items() if k != "trace"}
     if job["kind"] == "run" and job.get("out"):
         d = Path(job["out"])
