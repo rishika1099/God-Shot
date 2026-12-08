@@ -6,6 +6,8 @@ Built at the Gemini 4 NYC Hackathon (Cerebral Valley x Google DeepMind), Nov 21,
 
 **Try it:** [godshot-web-89539631284.us-central1.run.app](https://godshot-web-89539631284.us-central1.run.app) (hosted editor with 19 sample shots; re-shoots run on our Google Cloud credits, so please go easy).
 
+**Docs:** [Design](docs/DESIGN.md) · [Results](docs/RESULTS.md) · [Re-shoot gallery](docs/GALLERY.md) · [Pipeline details](docs/PIPELINE.md) · [Scene contract](docs/SCENE_CONTRACT.md) · [Command line](docs/CLI.md) · [Development](docs/DEVELOPMENT.md)
+
 ## Examples
 
 Original on the left, AI re-shoot on the right. The reverse swings the camera 180° to the other side of the room; the low angle uses the new camera height and tilt.
@@ -219,7 +221,7 @@ python -m godshot eval --split test --system full
 python eval/score.py summary --split test
 ```
 
-We do not publish an accuracy claim until these runs finish on the frozen test split.
+We do not publish an accuracy claim until these runs finish on the frozen test split. Measured re-shoot results (check scores, safety refusals, timings) are in [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Development
 
