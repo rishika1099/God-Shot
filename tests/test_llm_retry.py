@@ -65,3 +65,19 @@ def test_gives_up_after_the_last_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(Busy):
         llm.call_with_retry("argon", call)
     assert len(calls) == 2
+
+
+def test_timeouts_are_transient():
+    import httpx
+
+    assert llm.is_transient(httpx.ReadTimeout("slow"))
+    assert llm.is_transient(httpx.ConnectTimeout("slow"))
+
+
+def test_model_clients_have_a_timeout(monkeypatch):
+    from godshot import config
+
+    monkeypatch.setenv("GODSHOT_HTTP_TIMEOUT_S", "42")
+    assert config.http_timeout_ms() == 42_000
+    monkeypatch.setenv("GODSHOT_HTTP_TIMEOUT_S", "soon")
+    assert config.http_timeout_ms() == 600_000

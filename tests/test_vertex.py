@@ -45,7 +45,12 @@ def test_vertex_project_builds_vertex_client(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(genai, "Client", fake_client)
     client = get_model_client()
     assert client.kind == "vertex"
-    assert seen == {"vertexai": True, "project": "my-course-project", "location": "global"}
+    assert seen == {
+        "vertexai": True,
+        "project": "my-course-project",
+        "location": "global",
+        "http_options": {"timeout": 600_000},
+    }
 
 
 def test_vertex_location_override(monkeypatch: pytest.MonkeyPatch) -> None:

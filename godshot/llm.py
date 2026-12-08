@@ -39,9 +39,16 @@ def is_transient(e: Exception) -> bool:
         return True
     name = type(e).__name__
     text = str(e).lower()
-    return name in {"ReadError", "WriteError", "ConnectError", "RemoteProtocolError", "ReadTimeout"} or any(
-        s in text for s in ("broken pipe", "connection reset", "server disconnected", "unavailable")
-    )
+    return name in {
+        "ReadError",
+        "WriteError",
+        "ConnectError",
+        "RemoteProtocolError",
+        "ReadTimeout",
+        "WriteTimeout",
+        "ConnectTimeout",
+        "PoolTimeout",
+    } or any(s in text for s in ("broken pipe", "connection reset", "server disconnected", "unavailable"))
 
 
 def retry_waits() -> list[float]:
