@@ -128,7 +128,9 @@ def _generate(model: str, contents: list[Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     for i, m in enumerate(chain):  # rate limited (429) → next model; the repair pass handles bad JSON
         try:
-            resp = client.models.generate_content(model=m, contents=contents, config=config)
+            resp = llm.call_with_retry(
+                m, lambda m=m: client.models.generate_content(model=m, contents=contents, config=config)
+            )
         except Exception as e:
             if not llm.is_rate_limited(e) or i == len(chain) - 1:
                 raise

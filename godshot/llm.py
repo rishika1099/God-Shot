@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -30,6 +32,47 @@ def is_rate_limited(e: Exception) -> bool:
     return "RESOURCE_EXHAUSTED" in text or "429" in text.split(" ", 1)[0]
 
 
+def is_transient(e: Exception) -> bool:
+    """True for a dropped connection or a server-side hiccup (5xx), worth retrying the same call."""
+    code = getattr(e, "code", None) or getattr(e, "status_code", None)
+    if code in (500, 502, 503, 504):
+        return True
+    name = type(e).__name__
+    text = str(e).lower()
+    return name in {
+        "ReadError",
+        "WriteError",
+        "ConnectError",
+        "RemoteProtocolError",
+        "ReadTimeout",
+        "WriteTimeout",
+        "ConnectTimeout",
+        "PoolTimeout",
+    } or any(s in text for s in ("broken pipe", "connection reset", "server disconnected", "unavailable"))
+
+
+def retry_waits() -> list[float]:
+    """Seconds to wait before each retry of the SAME model (GODSHOT_RETRY_WAITS, default "10,30")."""
+    raw = os.environ.get("GODSHOT_RETRY_WAITS", "10,30")
+    return [float(x) for x in raw.split(",") if x.strip()]
+
+
+def call_with_retry(model: str, call: Any) -> Any:
+    """`call()` with retries of the same model on a rate limit or a transient network error, so a short
+    burst of 429s or one dropped connection does not hand the job to a weaker fallback model."""
+    waits = retry_waits()
+    for attempt in range(len(waits) + 1):
+        try:
+            return call()
+        except Exception as e:
+            if attempt == len(waits) or not (is_rate_limited(e) or is_transient(e)):
+                raise
+            why = "rate limited (429)" if is_rate_limited(e) else f"network error ({type(e).__name__})"
+            log.warning("%s %s; retrying in %.0f s", model, why, waits[attempt])
+            time.sleep(waits[attempt])
+    raise AssertionError("unreachable")
+
+
 def model_chain(model: str) -> list[str]:
     """The requested model, then the configured fallbacks (no duplicates, order kept)."""
     out: list[str] = []
@@ -45,7 +88,7 @@ def with_fallback(model: str, call: Any) -> tuple[Any, str]:
     chain = model_chain(model)
     for i, m in enumerate(chain):
         try:
-            out = call(m)
+            out = call_with_retry(m, lambda m=m: call(m))
         except Exception as e:
             if not is_rate_limited(e) or i == len(chain) - 1:
                 raise
@@ -73,7 +116,12 @@ def _first_answer(
         nxt = f"; trying {chain[i + 1]}" if i + 1 < len(chain) else ""
         try:
             parts = contents if isinstance(contents, str) else list(contents)
-            resp = client.models.generate_content(model=m, contents=parts, config=config)
+            resp = call_with_retry(
+                m,
+                lambda m=m, parts=parts: client.models.generate_content(
+                    model=m, contents=parts, config=config
+                ),
+            )
         except Exception as e:
             if not is_rate_limited(e):
                 raise
@@ -115,6 +163,7 @@ def generate_json(
         response_json_schema=schema,
         thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
     )
+
     def parse(t: str) -> dict[str, Any]:
         data = json.loads(t or "{}")
         if check is not None:

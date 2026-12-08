@@ -117,6 +117,15 @@ def load_config(require_key: bool = False) -> Config:
     )
 
 
+def http_timeout_ms() -> int:
+    """Per-request timeout for model calls (GODSHOT_HTTP_TIMEOUT_S, default 600 s). Without one, a
+    stalled request hung a map build for hours; a timeout is retried like any network error."""
+    try:
+        return int(float(os.environ.get("GODSHOT_HTTP_TIMEOUT_S", "600")) * 1000)
+    except ValueError:
+        return 600_000
+
+
 @lru_cache(maxsize=1)
 def get_client() -> genai.Client:
     """Shared genai.Client on v1beta (needed for the Decisions API). Raises ConfigError without a key.
@@ -128,7 +137,9 @@ def get_client() -> genai.Client:
     from google import genai
 
     cfg = load_config(require_key=True)
-    return genai.Client(api_key=cfg.API_KEY, http_options={"api_version": "v1beta"})
+    return genai.Client(
+        api_key=cfg.API_KEY, http_options={"api_version": "v1beta", "timeout": http_timeout_ms()}
+    )
 
 
 @lru_cache(maxsize=1)
@@ -145,4 +156,9 @@ def get_model_client() -> genai.Client:
         return get_client()
     from google import genai
 
-    return genai.Client(vertexai=True, project=cfg.VERTEX_PROJECT, location=cfg.VERTEX_LOCATION)
+    return genai.Client(
+        vertexai=True,
+        project=cfg.VERTEX_PROJECT,
+        location=cfg.VERTEX_LOCATION,
+        http_options={"timeout": http_timeout_ms()},
+    )
