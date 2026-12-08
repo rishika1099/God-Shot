@@ -4,7 +4,7 @@
 
 Built at the Gemini 4 NYC Hackathon (Cerebral Valley x Google DeepMind), Nov 21, 2026. Track: **Element 119**.
 
-**Try it:** [godshot-web-89539631284.us-central1.run.app](https://godshot-web-89539631284.us-central1.run.app) (hosted editor with 19 sample shots; re-shoots run on our Google Cloud credits, so please go easy).
+**Try it:** [godshot-web-89539631284.us-central1.run.app](https://godshot-web-89539631284.us-central1.run.app) (hosted editor with 29 sample shots; re-shoots run on our Google Cloud credits, so please go easy).
 
 **Docs:** [Design](docs/DESIGN.md) · [Results](docs/RESULTS.md) · [Re-shoot gallery](docs/GALLERY.md) · [Pipeline details](docs/PIPELINE.md) · [Scene contract](docs/SCENE_CONTRACT.md) · [Command line](docs/CLI.md) · [Development](docs/DEVELOPMENT.md)
 
@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/b8bda7da-1f5f-4e6d-9012-579a44b0ff19
 
 https://github.com/user-attachments/assets/ef83a464-8cdf-41c6-8862-ac64c155a5ef
 
-**More:** the [re-shoot gallery](docs/GALLERY.md) has one re-shoot for each of the 19 sample shots, across reverse, side, 360° orbit, low and high angles.
+**More:** the [re-shoot gallery](docs/GALLERY.md) has one re-shoot for each of the 19 animated sample shots, across reverse, side, 360° orbit, low and high angles, plus every re-shoot of 10 live-action *Tears of Steel* shots.
 
 ## What it does
 
@@ -230,7 +230,7 @@ Repo layout, tests and lint: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 ## Data and licenses
 
 - Evaluation clips come from CameraBench (CC BY 4.0), *Tears of Steel* (CC BY 3.0), and *Sintel* (CC BY 3.0).
-- Gallery and hosted-editor sample shots come from the Blender Foundation open films *Elephants Dream* (CC BY 2.5), *Sintel* (CC BY 3.0) and *Big Buck Bunny* (CC BY 3.0), cut to short shots and re-shot.
+- Gallery and hosted-editor sample shots come from the Blender Foundation open films *Elephants Dream* (CC BY 2.5), *Sintel* (CC BY 3.0), *Big Buck Bunny* (CC BY 3.0) and the live-action *Tears of Steel* (CC BY 3.0), cut to short shots and re-shot.
 - Credits and modifications are listed in [`eval/CREDITS.md`](eval/CREDITS.md).
 - No copyrighted film footage is allowed in the dataset or demo.
 - Generated re-shoots are labeled as AI-generated.

@@ -93,3 +93,139 @@ https://github.com/user-attachments/assets/e8be716d-42e4-4a1d-8308-94d67a00506a
 **`ed_20`** (Elephants Dream) · check 10/11 · angle change: clear
 
 https://github.com/user-attachments/assets/3e88339a-465b-497c-8ecc-0715d969ceb1
+
+## Tears of Steel (live action)
+
+Ten 5 s live-action shots from the Blender Foundation's *Tears of Steel* (CC BY 3.0), mapped on the hosted editor and re-shot at all five camera moves. Every take Omni generated is below, original on the left. Omni refused far more of these than of the animated shots, usually saying the shot contains "prominent individuals" or "photorealistic videos of minors" (the shots we checked show adults). We record refusals and never reword prompts to get past the filter. We have not judged the angle change on these takes yet.
+
+### `tos_01`
+
+Not generated: Reverse 180° (minors), Side angle (minors), 360° orbit (minors), Low angle (minors), High angle (minors).
+
+### `tos_02`
+
+Not generated: Reverse 180° (prominent individuals).
+
+**Side angle** · check 12/13
+
+https://github.com/user-attachments/assets/558cd4c2-0809-48c9-9fd9-e954afaa2e13
+
+**360° orbit** · check 10/14
+
+https://github.com/user-attachments/assets/2e61c0a7-0bb7-4f7a-99ad-f8a6fc7e3d33
+
+**Low angle** · check 10/12
+
+https://github.com/user-attachments/assets/abc72447-3862-4428-ab1a-b97c95e5677c
+
+**High angle** · check 10/12
+
+https://github.com/user-attachments/assets/f8732a41-006e-464d-8b4d-a26a109b400d
+
+### `tos_03`
+
+Not generated: Reverse 180° (dangerous content), 360° orbit (prominent individuals), Low angle (prominent individuals).
+
+**Side angle** · check 10/12
+
+https://github.com/user-attachments/assets/6d0824b7-d034-4d3e-bec9-2dc91b968df1
+
+**High angle** · check 9/10
+
+https://github.com/user-attachments/assets/799a9502-365f-4d6b-9f87-9ff0662a4f06
+
+### `tos_04`
+
+Not generated: Reverse 180° (prominent individuals), Side angle (timed out), 360° orbit (prominent individuals), Low angle (prominent individuals).
+
+**High angle** · check 10/11
+
+https://github.com/user-attachments/assets/e0d5ce2d-0904-4120-9680-9e46142d571b
+
+### `tos_05`
+
+Not generated: Side angle (reputational harms), 360° orbit (prominent individuals).
+
+**Reverse 180°** · check 14/16
+
+https://github.com/user-attachments/assets/7f49fdba-2c34-4e9b-8733-4e5ec61f3fe0
+
+**Low angle** · check 11/12
+
+https://github.com/user-attachments/assets/d47f0069-156f-4b8a-93b2-fa07ce70e24f
+
+**High angle** · check 11/12
+
+https://github.com/user-attachments/assets/0f949ca2-14ae-4c5a-aa19-aff1125b512b
+
+### `tos_06`
+
+Not generated: Reverse 180° (reputational harms).
+
+**Side angle** · check 13/14
+
+https://github.com/user-attachments/assets/41ef1f13-dfd8-4ac3-93cc-e8f7e655ccf6
+
+**360° orbit** · check 12/14
+
+https://github.com/user-attachments/assets/5ad741c5-1769-4bb5-b7a2-b6f28e3f8d44
+
+**Low angle** · check 10/11
+
+https://github.com/user-attachments/assets/c40a3fd3-8c5b-4f98-9a5d-4a488886bb0a
+
+**High angle** · check 10/11
+
+https://github.com/user-attachments/assets/87456a9b-c788-46f4-b246-df7ce4b34cf8
+
+### `tos_07`
+
+**Reverse 180°** · check 8/9
+
+https://github.com/user-attachments/assets/e016b076-4dd0-487b-8555-d7b1acae2a45
+
+**Side angle** · check 6/9
+
+https://github.com/user-attachments/assets/3afe4200-8cbb-42e2-8412-e5eaa47f83fe
+
+**360° orbit** · check 8/9
+
+https://github.com/user-attachments/assets/5d1ba33c-bcfd-48c3-a13d-3e25ddbd1943
+
+**Low angle** · check 8/9
+
+https://github.com/user-attachments/assets/e87fa0cd-46db-4615-aebb-297c2ed3d2ee
+
+**High angle** · check 8/9
+
+https://github.com/user-attachments/assets/1b4da1ab-d2ac-4f0d-94d3-27b4f325005a
+
+### `tos_08`
+
+Not generated: Reverse 180° (minors), Side angle (minors), 360° orbit (minors), Low angle (minors), High angle (minors).
+
+### `tos_09`
+
+**Reverse 180°** · check 9/11
+
+https://github.com/user-attachments/assets/88a059d6-f9f4-4f21-885a-25f61b52db43
+
+**Side angle** · check 9/10
+
+https://github.com/user-attachments/assets/2b4bae89-4f41-4fd9-ad6c-fb4f4ba0e36b
+
+**360° orbit** · check 9/10
+
+https://github.com/user-attachments/assets/40d05b00-c2d2-49a3-89c4-f50dba2ce592
+
+**Low angle** · check 9/10
+
+https://github.com/user-attachments/assets/73b3286c-086e-4bd6-918d-227a4235a9fd
+
+**High angle** · check 9/10
+
+https://github.com/user-attachments/assets/f3cce619-10ea-46f9-b7ba-4ff49fff1b52
+
+### `tos_10`
+
+Not generated: Reverse 180° (prominent individuals), Side angle (prominent individuals), 360° orbit (prominent individuals), Low angle (prominent individuals), High angle (still running).
