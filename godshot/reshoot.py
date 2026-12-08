@@ -231,13 +231,18 @@ def _shade(rgb: tuple[int, int, int], k: float) -> tuple[int, int, int]:
 
 
 class _Cam:
-    """Pinhole camera at (x, y, CAM_H) looking horizontally along yaw (same convention as geometry.py)."""
+    """Pinhole camera looking along yaw (same convention as geometry.py). `pose` is (x, y, yaw) for a level
+    camera at eye height (CAM_H), or (x, y, yaw, height, pitch_deg) with pitch > 0 looking up."""
 
-    def __init__(self, pose: tuple[float, float, float], hfov: float, w: int, h: int) -> None:
-        x, y, yaw = pose
+    def __init__(self, pose: Sequence[float], hfov: float, w: int, h: int) -> None:
+        x, y, yaw = pose[0], pose[1], pose[2]
+        height = float(pose[3]) if len(pose) > 3 else CAM_H
+        p = math.radians(float(pose[4])) if len(pose) > 4 else 0.0
         r = math.radians(yaw)
-        self.pos = (x, y, CAM_H)
-        self.fwd = (-math.sin(r), math.cos(r), 0.0)
+        lx, ly = -math.sin(r), math.cos(r)
+        self.pos = (x, y, height)
+        self.fwd = (math.cos(p) * lx, math.cos(p) * ly, math.sin(p))
+        self.up = (-math.sin(p) * lx, -math.sin(p) * ly, math.cos(p))
         self.right = (math.cos(r), math.sin(r), 0.0)
         self.w, self.h = w, h
         self.f = (w / 2) / math.tan(math.radians(hfov) / 2)
@@ -246,8 +251,8 @@ class _Cam:
         d = (p[0] - self.pos[0], p[1] - self.pos[1], p[2] - self.pos[2])
         return (
             d[0] * self.right[0] + d[1] * self.right[1],
-            d[2],
-            d[0] * self.fwd[0] + d[1] * self.fwd[1],
+            d[0] * self.up[0] + d[1] * self.up[1] + d[2] * self.up[2],
+            d[0] * self.fwd[0] + d[1] * self.fwd[1] + d[2] * self.fwd[2],
         )
 
     def project(self, c: tuple[float, float, float]) -> tuple[float, float]:
@@ -382,7 +387,7 @@ def _blockout_frame(
     colors: dict[str, str] | None = None,
     beats: Sequence[dict[str, Any]] | None = None,
 ) -> Image.Image:
-    cam = _Cam(geometry.interp_camera(scene, t), scene.camera.hfov_deg, w, h)
+    cam = _Cam(geometry.interp_camera_full(scene, t), scene.camera.hfov_deg, w, h)
     img = Image.new("RGB", (w, h), (28, 30, 34))
     draw = ImageDraw.Draw(img)
     polys: list[tuple[float, list[tuple[float, float]], tuple[int, int, int], tuple[int, int, int]]] = []
@@ -724,6 +729,37 @@ def _fov_line(hfov: float, orig_hfov: float | None) -> str | None:
     return f"Lens: a {hfov:.0f}° horizontal field of view instead of the original {orig_hfov:.0f}° ({feel})."
 
 
+def tilt_phrase(height: float, pitch: float) -> str | None:
+    """Plain words for a camera height and tilt, or None for a level camera at about eye height."""
+    if abs(pitch) < 8 and abs(height - geometry.EYE_H) < 0.5:
+        return None
+    if height >= 2.0 and pitch <= -55:
+        return "a top-down overhead shot looking straight down at the floor"
+    if pitch <= -8 or height >= 2.0:
+        return f"a high-angle shot from about {height:.1f} m up, tilted down about {abs(pitch):.0f}°"
+    if pitch >= 8 or height <= 1.0:
+        return f"a low-angle shot from about {height:.1f} m off the floor, tilted up about {abs(pitch):.0f}°"
+    return f"the camera at about {height:.1f} m, tilted {'up' if pitch > 0 else 'down'} {abs(pitch):.0f}°"
+
+
+def _tilt_line(scene: SceneV1, scene_orig: SceneV1 | None) -> str | None:
+    """Camera height/tilt instruction when the edited map raises, lowers or tilts the camera."""
+    dur = scene.clip.duration_s
+    hs = [geometry.interp_tilt(scene, dur * i / 4) for i in range(5)]
+    height, pitch = hs[2]
+    phrase = tilt_phrase(height, pitch)
+    if phrase is None:
+        return None
+    if scene_orig is not None:
+        oh, op = geometry.interp_tilt(scene_orig, min(dur / 2, scene_orig.clip.duration_s))
+        if abs(oh - height) < 0.3 and abs(op - pitch) < 5:
+            return None
+    look = "people loom above the lens, the ceiling or sky shows behind their heads" if pitch > 0 else (
+        "we look down on the people's heads and shoulders and see much more of the floor"
+    )
+    return f"Camera height: {phrase} ({look}). Hold this height and tilt for the whole shot."
+
+
 def _beat_lines(beats: list[dict[str, Any]], time_scale: float) -> list[str]:
     return [
         f"{mmss(b['t0'] / time_scale)[:8]}–{mmss(b['t1'] / time_scale)[:8]}: {b['who']} {b['action']}"
@@ -900,6 +936,9 @@ def describe_shot(
     fov = _fov_line(scene_edited.camera.hfov_deg, orig_hfov)
     if fov:
         lines.insert(1, fov)
+    tilt = _tilt_line(scene_edited, scene_orig)
+    if tilt:
+        lines.insert(1, tilt)
     for seg in f["segments"]:
         ev = f"; {'; '.join(seg['events'])}" if seg["events"] else ""
         lines.append(f"{ts(seg['t0'])}–{ts(seg['t1'])}: the camera {seg['move']}{ev}.")

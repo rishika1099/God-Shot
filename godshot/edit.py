@@ -8,6 +8,9 @@ Spec: S09 (.claude/specs/S09*.md) — owner: Siva.
 - {"op": "move_object", "id": "door_1", "x": .., "y": ..}
 - {"op": "move_actor_key", "id": "a1", "index": i, "x": .., "y": ..}
 - {"op": "set_fov", "hfov_deg": ..}
+- {"op": "set_tilt", "height_m": .., "pitch_deg": ..}  (camera height and up/down tilt, whole shot)
+- {"op": "rotate_view", "deg": .., "target": actor_id | None}  (swing the whole camera track around the
+  target, e.g. 90 = side angle, 180 = reverse; the camera keeps its framing)
 - {"op": "preset", "t0": .., "t1": .., "move": PRESET, "amount": float | None, "target": actor_id | None}
 - {"op": "scene", "scene": {...}}  (replace with a full edited scene from the browser; validated)
 
@@ -62,6 +65,14 @@ def _keys(scene: SceneV1) -> list[CamKey]:
 
 def _key(t: float, x: float, y: float, yaw: float) -> CamKey:
     return CamKey(t=round(t, 3), x=round(x, 4), y=round(y, 4), yaw_deg=round(g.wrap180(yaw), 3))
+
+
+def _tilt_at(scene: SceneV1, t: float) -> tuple[float | None, float]:
+    """(height_m, pitch_deg) to store on a rebuilt key: None height when the shot never set one."""
+    if all(k.height_m is None and k.pitch_deg == 0 for k in scene.camera.track):
+        return None, 0.0
+    h, p = g.interp_tilt(scene, t)
+    return round(h, 3), round(p, 3)
 
 
 def _fwd_right(yaw_deg: float) -> tuple[tuple[float, float], tuple[float, float]]:
@@ -169,9 +180,12 @@ def apply_preset(
                 _key(k.t, new_end[0] + rx * c - ry * s, new_end[1] + rx * s + ry * c, k.yaw_deg + dyaw)
             )
 
+    track = [*before, *new_keys, *after]
+    for k in [*new_keys, *after]:
+        k.height_m, k.pitch_deg = _tilt_at(scene, k.t)
     cam = scene.camera.model_copy(
         update={
-            "track": [*before, *new_keys, *after],
+            "track": track,
             "motion_segments": _replace_segments(scene.camera.motion_segments, t0, t1, move),
         }
     )
@@ -206,6 +220,26 @@ def apply_edit(scene: SceneV1, edit: dict[str, Any]) -> SceneV1:
         return s
     if op == "set_fov":
         s.camera.hfov_deg = min(120.0, max(10.0, float(edit["hfov_deg"])))
+        return s
+    if op == "set_tilt":
+        height = edit.get("height_m")
+        height = None if height is None else min(12.0, max(0.1, float(height)))
+        pitch = min(85.0, max(-85.0, float(edit.get("pitch_deg", 0.0))))
+        keys = _keys(s)
+        for k in keys:
+            k.height_m, k.pitch_deg = height, pitch
+        s.camera.track = keys
+        return s
+    if op == "rotate_view":
+        deg = float(edit["deg"])
+        tx, ty = _arc_target(s, 0.0, edit.get("target"))
+        c, sn = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        keys = _keys(s)
+        for k in keys:
+            rx, ry = k.x - tx, k.y - ty
+            k.x, k.y = round(tx + rx * c - ry * sn, 4), round(ty + rx * sn + ry * c, 4)
+            k.yaw_deg = round(g.wrap180(k.yaw_deg + deg), 3)
+        s.camera.track = keys
         return s
     if op == "move_object":
         for o in s.objects:
@@ -243,6 +277,8 @@ class _PresetOp(BaseModel):
 class _TextEditPlan(BaseModel):
     presets: list[_PresetOp] = Field(default_factory=list)
     hfov_deg: float | None = None
+    height_m: float | None = None
+    pitch_deg: float | None = None
     note: str = ""
 
 
@@ -270,6 +306,10 @@ Allowed moves: static, dolly_in, dolly_out, truck_left, truck_right, pan_left, p
   "slow" or "slight" means a small amount; "fast" or "big" a large one. Omit amount for a normal move.
 - t0/t1 in seconds inside the shot. If the instruction gives no times, cover the whole shot.
 - Set hfov_deg only if the instruction asks for a wider or tighter lens.
+- Set height_m (camera height in metres, eye level is 1.5) and pitch_deg (positive tilts up, negative
+  tilts down) only if the instruction asks for a low angle, high angle, overhead or a tilt.
+  A low angle is about height_m 0.4, pitch_deg 20; a high angle about height_m 2.4, pitch_deg -35;
+  overhead about height_m 2.5, pitch_deg -70.
 Instruction: {instruction}"""
 
 
@@ -288,7 +328,7 @@ def plan_text_edit(scene: SceneV1, instruction: str, client: Any | None = None) 
         data, _ = llm.generate_json(cfg.MODEL_CHEAP, prompt, _TextEditPlan.model_json_schema(), client=cl)
         return data
 
-    raw = cached([cfg.MODEL_CHEAP, prompt, "text_edit.v1"], call, kind="text_edit")
+    raw = cached([cfg.MODEL_CHEAP, prompt, "text_edit.v2"], call, kind="text_edit")
     return _TextEditPlan.model_validate(raw)
 
 
@@ -298,6 +338,9 @@ def text_edit(scene: SceneV1, instruction: str, client: Any | None = None) -> Sc
     out = scene
     if plan.hfov_deg is not None:
         out = apply_edit(out, {"op": "set_fov", "hfov_deg": plan.hfov_deg})
+    if plan.height_m is not None or plan.pitch_deg is not None:
+        tilt = {"op": "set_tilt", "height_m": plan.height_m, "pitch_deg": plan.pitch_deg or 0.0}
+        out = apply_edit(out, tilt)
     for p in plan.presets:
         try:
             out = apply_preset(out, p.t0, p.t1, p.move, p.amount, p.target)

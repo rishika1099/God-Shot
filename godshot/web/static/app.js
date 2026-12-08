@@ -307,6 +307,7 @@ async function openRun(id) {
   S.run = await api(`/api/run/${encodeURIComponent(id)}`);
   S.orig = S.run.scene;
   S.scene = clone(S.run.scene_edit || S.run.scene);
+  S.tilt = tiltOf(S.scene); syncTiltUI();
   S.waypoints = extractWaypointsFromTrack(S.scene.camera.track, 9, !S.run.scene_edit);
   S.t = 0; S.sel.cam = null; S.sel.actor = null; S.undo = []; S.redo = [];
   S.lastOrbitAnchor = null; S.orbitRadius = null;
@@ -969,6 +970,37 @@ function applyPovPreset(pov) {
 
 document.querySelectorAll(".pov-btn[data-pov]").forEach((b) => {
   b.onclick = () => applyPovPreset(b.dataset.pov);
+});
+
+// ------------------------------------------------------------------ Camera height & tilt (combines with any angle)
+// Kept apart from the drawn track (which only knows x, y, yaw) and stamped onto every key when sent.
+const TILTS = {
+  low: { height_m: 0.4, pitch_deg: 20, label: "Low angle: camera 0.4 m off the floor, tilted up 20°" },
+  high: { height_m: 2.4, pitch_deg: -35, label: "High angle: camera 2.4 m up, tilted down 35°" },
+  top: { height_m: 2.5, pitch_deg: -70, label: "Overhead: camera 2.5 m up, looking almost straight down" },
+};
+function tiltOf(scene) {
+  const k = scene?.camera?.track?.[0];
+  if (!k || (k.height_m == null && !k.pitch_deg)) return null;
+  return Object.keys(TILTS).find((n) => TILTS[n].height_m === k.height_m && TILTS[n].pitch_deg === k.pitch_deg) || null;
+}
+function syncTiltUI() {
+  document.querySelectorAll(".tilt-btn").forEach((b) => b.classList.toggle("active", b.dataset.tilt === S.tilt));
+}
+function withTilt(scene) {
+  const out = clone(scene);
+  const t = S.tilt && TILTS[S.tilt];
+  for (const k of out.camera.track) {
+    if (t) { k.height_m = t.height_m; k.pitch_deg = t.pitch_deg; } else { delete k.height_m; delete k.pitch_deg; }
+  }
+  return out;
+}
+document.querySelectorAll(".tilt-btn").forEach((b) => {
+  b.onclick = () => {
+    S.tilt = S.tilt === b.dataset.tilt ? null : b.dataset.tilt;
+    syncTiltUI();
+    markDirty(S.tilt ? `${TILTS[S.tilt].label}. Hit Re-shoot to film it.` : "Back to an eye-level camera.");
+  };
 });
 
 if ($("sceneLockBtn")) {
@@ -1841,7 +1873,7 @@ async function saveAndRender(promise, label) {
     else msg(`Saved ${res.saved} in ${secs}s. ${res.note || ""}`.trim());
   } catch (e) { msg(e.message, true); }
 }
-$("rerender").onclick = () => saveAndRender(post(`/api/run/${S.runId}/edit`, { scene: S.scene }), "Saving + rendering");
+$("rerender").onclick = () => saveAndRender(post(`/api/run/${S.runId}/edit`, { scene: withTilt(S.scene) }), "Saving + rendering");
 $("textEdit").onclick = () => {
   const instruction = $("instruction").value.trim(); if (!instruction) return;
   pushUndo();
@@ -1850,6 +1882,7 @@ $("textEdit").onclick = () => {
 $("reset").onclick = () => {
   pushUndo();
   S.scene = clone(S.orig);
+  S.tilt = null; syncTiltUI();
   S.waypoints = extractWaypointsFromTrack(S.scene.camera.track, 9, true);
   S.sel.cam = null; S.sel.actor = null; S.lastOrbitAnchor = null; S.playing = false;
   setActivePov(null);
@@ -1858,7 +1891,7 @@ $("reset").onclick = () => {
   msg("Reset to the original verified camera angle & FOV.");
 };
 $("reshoot").onclick = async () => {
-  try { const { job_id } = await post(`/api/run/${S.runId}/reshoot`, { scene: S.scene }); watchJob(job_id); }
+  try { const { job_id } = await post(`/api/run/${S.runId}/reshoot`, { scene: withTilt(S.scene) }); watchJob(job_id); }
   catch (e) { msg(e.message, true); }
 };
 

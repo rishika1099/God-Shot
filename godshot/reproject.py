@@ -259,14 +259,20 @@ def _read_video_frames(
     return frames, times
 
 
-def _cam_basis(pose: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    cx, cy, yaw = pose
+def _cam_basis(pose: Sequence[float]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Camera position and (right, up, forward) axes. `pose` is (x, y, yaw) for a level camera at eye
+    height, or (x, y, yaw, height, pitch_deg) from `geometry.interp_camera_full` (pitch > 0 looks up)."""
+    cx, cy, yaw = pose[0], pose[1], pose[2]
+    height = float(pose[3]) if len(pose) > 3 else CAM_H
+    pitch = math.radians(float(pose[4])) if len(pose) > 4 else 0.0
     r = math.radians(yaw)
-    pos = np.array([cx, cy, CAM_H], dtype=np.float32)
-    fwd = np.array([-math.sin(r), math.cos(r), 0.0], dtype=np.float32)
+    pos = np.array([cx, cy, height], dtype=np.float32)
+    level = np.array([-math.sin(r), math.cos(r), 0.0], dtype=np.float32)
+    z = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    fwd = math.cos(pitch) * level + math.sin(pitch) * z
+    up = -math.sin(pitch) * level + math.cos(pitch) * z
     right = np.array([math.cos(r), math.sin(r), 0.0], dtype=np.float32)
-    up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    return pos, right, up, fwd
+    return pos, right, up.astype(np.float32), fwd.astype(np.float32)
 
 
 def _room_depth_bounds(scene: SceneV1, cam_pose: tuple[float, float, float]) -> tuple[float, float]:
@@ -708,7 +714,7 @@ def _render_clean_3d_pose_frame(
     3D MediaPipe articulated human skeleton in a single unified depth-sorted pass."""
     from godshot.reshoot import OBJ_Z, WALL_H, _box_faces, _Cam, _clip_near, _hex, _limb_faces, _shade
 
-    cam_pose = geometry.interp_camera(scene_edited, t)
+    cam_pose = geometry.interp_camera_full(scene_edited, t)
     cam = _Cam(cam_pose, scene_edited.camera.hfov_deg, w, h)
     img = Image.new("RGB", (w, h), (28, 30, 34))
     draw = ImageDraw.Draw(img)
@@ -940,16 +946,18 @@ def render_reprojected_guide(
             pose = poses[sidx]
 
             cam_o = geometry.interp_camera(scene_orig, min(t, scene_orig.clip.duration_s))
-            cam_e = geometry.interp_camera(scene_edited, t)
+            cam_e = geometry.interp_camera_full(scene_edited, t)
             ang_diff = abs(geometry.wrap180(cam_e[2] - cam_o[2]))
             pos_diff = math.hypot(cam_e[0] - cam_o[0], cam_e[1] - cam_o[1])
+            # a big rise, drop or tilt sees mostly floor/ceiling the original never filmed: draw it clean
+            tilt_ok = abs(cam_e[4]) <= 30.0 and abs(cam_e[3] - CAM_H) <= 1.2
 
             # Clean unified 3D room + hinged props + grounded MediaPipe pose canvas
             base_img = _render_clean_3d_pose_frame(
                 scene_orig, scene_edited, t, w, h, colors, pose, beats
             )
 
-            if ang_diff <= 50.0 and pos_diff < 2.8:
+            if ang_diff <= 50.0 and pos_diff < 2.8 and tilt_ok:
                 # Small-to-medium angle shift: dense single-frame real RGB-D pixel reprojection!
                 canvas = np.array(base_img, dtype=np.uint8)
                 zbuf = np.full((h, w), 1e6, dtype=np.float32)
