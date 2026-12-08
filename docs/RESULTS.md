@@ -66,6 +66,6 @@ This batch, plus uploading 10 new Tears of Steel shots, was run as a stress test
 | Side Profile barely moved the camera on 9 of 19 shots (under 45 degrees) | It places the camera beside the people, which is where the original camera already was when they stand along its line of sight | It now swings 90 degrees around them in that case; all 19 move 52 to 90 degrees (#38). The batch used a 90 degree turn for the side angle |
 | 6 of 19 gallery takes kept roughly the original framing, yet passed the check | The camera-angle items are too easy to pass | Not fixed yet (see above) |
 | Omni refused some requests | Its safety filter, mostly on high angles; one take was blocked as third-party content | Not something to fix: recorded and skipped, never reworded |
-| The bucket mount threw `OutOfOrderError` on guide frames once | Writing many small files through gcsfuse | Not fixed yet; resubmitting worked |
+| The bucket mount logs `OutOfOrderError` on almost every video it writes | ffmpeg's `faststart` goes back to the start of the file to move the index, and gcsfuse prefers files written front to back | Harmless so far: gcsfuse recovers, and the hosted test map and reel decode in full. Writing to local disk and copying once would silence it |
 
-Two at a time has been stable since.
+After the fixes were deployed, a fresh hosted upload produced a full map and reel marked "Not verified", and two at a time has been stable. (Two later "lost job" lines came from the laptop running the batch going to sleep across a deploy, not from the server.)
